@@ -12,10 +12,10 @@ WaterLily = "ed894a53-35f9-47f1-b17f-85db9237eebd"
 
 [compat]
 Adapt = "4"
-BiotSavartBCs = "~1.1"
-CUDA = "6.2.2"
+BiotSavartBCs = "1.2"
+CUDA = "5, 6"
 StaticArrays = "1.9"
-WaterLily = "~1.11"
+WaterLily = "1.12"
 julia = "1.11"
 
 [extras]

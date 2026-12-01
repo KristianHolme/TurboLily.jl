@@ -227,15 +227,15 @@ Multigrid pressure solver with the same algorithm as `WaterLily.MultiLevelPoisso
 fused CUDA kernels, compressed regular-cell stencils and one host synchronisation
 per V-cycle.
 """
-mutable struct TPoisson{T,S,V,D,R,P} <: AbstractPoisson{T,S,V}
+mutable struct TPoisson{T,S,V,D,R,P,M<:MultiLevelPoisson{T,S,V},PD<:NTuple} <: AbstractPoisson{T,S,V}
     x :: S
     L :: V
     z :: S
-    ml :: MultiLevelPoisson{T,S,V}
+    ml :: M
     levels :: Vector{Level{D,T,S,V,R,P}}
     per :: P
     n :: Vector{Int16}
-    perdir :: NTuple
+    perdir :: PD
     red :: RedBuf
     ωd :: CuVector{Float32}          # [ω, r₁]: relaxation and previous Σ|r| (device side)
     fixd :: CuVector{Float32}        # [s, tiny] for the lazy residual correction, s = Σr/nsolve
@@ -286,7 +286,7 @@ function TPoisson(x::AbstractArray{T,D}, L, z; perdir=(), dirty=nothing) where {
         reg_rb = CUDA.zeros(UInt8, 1)
         regb = CUDA.zeros(UInt8, 1); regr = CUDA.zeros(UInt8, 1)
     end
-    p = TPoisson{T,typeof(x),typeof(L),D,typeof(levels[1].op.reg),typeof(per)}(x, L, z, ml, levels, per, Int16[], perdir, RedBuf(Grid(x)),
+    p = TPoisson{T,typeof(x),typeof(L),D,typeof(levels[1].op.reg),typeof(per),typeof(ml),typeof(perdir)}(x, L, z, ml, levels, per, Int16[], perdir, RedBuf(Grid(x)),
         CUDA.ones(Float32, 2), CUDA.zeros(Float32, 2), CUDA.zeros(Float64, 1),
         Dict{GraphKey,Union{Nothing,CuGraphExec}}(), Set{GraphKey}(), dirty,
         gb, ϵb, ϵr, rb, rr, reg_rb, regb, regr, CuVector{Float32}(Float32[1f0, 1f0]), usevrb,
@@ -1426,6 +1426,7 @@ end
 const CUFUNCTION_LOCK = isdefined(CUDA, :cufunction_lock) ? CUDA.cufunction_lock :
     isdefined(CUDA, :CUDACore) && isdefined(CUDA.CUDACore, :cufunction_lock) ?
     CUDA.CUDACore.cufunction_lock : nothing
+const CAPTURE_HAS_MODE = any(m -> :mode in Base.kwarg_decl(m), methods(CUDA.capture, Tuple{Function}))
 """
     graphed!(f, p, key)
 
@@ -1471,8 +1472,12 @@ function capture_stream_graph(f::F) where F
     gc = GC.enable(false)
     g = try
         lock(CUFUNCTION_LOCK) do
-            CUDA.stream!(cs) do
-                CUDA.capture(f; flags=CUDA.STREAM_CAPTURE_MODE_RELAXED, throw_error=false)
+            if CAPTURE_HAS_MODE
+                CUDA.capture(f; stream=cs, mode=CUDA.STREAM_CAPTURE_MODE_RELAXED, throw_error=false)
+            else
+                CUDA.stream!(cs) do
+                    CUDA.capture(f; flags=CUDA.STREAM_CAPTURE_MODE_RELAXED, throw_error=false)
+                end
             end
         end
     catch err
@@ -1622,6 +1627,21 @@ end
 end
 @inline uall(u, l, g::Grid{3}) = (@inbounds(u[l]), @inbounds(u[l+g.nc]), @inbounds(u[l+2g.nc]))
 @inline uall(u, l, g::Grid{2}) = (@inbounds(u[l]), @inbounds(u[l+g.nc]))
+# Solid fraction 1 + D/(2D), except a domain face zeroed by BC! takes the opposite face's value
+# (WaterLily.δv).
+@inline function calc_δv(op::Op{D}, I::NTuple{D,Int32}, l::Int32) where D
+    isreg(op, l) && return 1f0 + op.Dreg / Float32(2D)
+    g = op.g
+    s = 0f0
+    @unroll for i in i32:Int32(D)
+        ci = (i - i32) * g.nc
+        a = @inbounds op.L[l + ci]
+        b = @inbounds op.L[l + g.s[i] + ci]
+        bnd = (I[i] == Int32(2)) | (I[i] == g.n[i] - i32)
+        s += (bnd & (a * b == 0f0)) ? max(a, b) : 0.5f0 * (a + b)
+    end
+    return 1f0 - s / Float32(D)
+end
 # `xf`: an XBC to apply the x faces of BC! here (and read the face values BC! will leave),
 # or nothing when BC! was applied before
 function k_resid_src!(lo, hi, ps, ps2, pm, r, x, u, V, op::Op{D}, idt, useV::Bool, xf) where D
@@ -1639,7 +1659,7 @@ function k_resid_src!(lo, hi, ps, ps2, pm, r, x, u, V, op::Op{D}, idt, useV::Boo
                 du += uhi(xf, u, I, l, i, g, per) - ulo(xf, u, I, l, i, g, per)
                 useV && (@inbounds dv += V[l+g.s[i]+ci] - V[l+ci])
             end
-            z = useV ? du - (1 + (isreg(op,l) ? op.Dreg : @inbounds(op.Dg[l]))/(2D))*dv : du
+            z = (useV && dv != 0f0) ? du - calc_δv(op, I, l) * dv : du
             v = z*idt - mult_f(op, I, l, px)
         end
         @inbounds r[l] = v
@@ -1667,7 +1687,7 @@ function k_resid_biot!(lo, hi, ps, ps2, pm, r, x, u, V, op::Op{D}, idt, useV::Bo
                 @inbounds du += u[l+g.s[i]+ci] - u[l+ci]
                 useV && (@inbounds dv += V[l+g.s[i]+ci] - V[l+ci])
             end
-            z = useV ? du - (1 + (isreg(op,l) ? op.Dreg : @inbounds(op.Dg[l]))/(2D))*dv : du
+            z = (useV && dv != 0f0) ? du - calc_δv(op, I, l) * dv : du
             v = z*idt - mult_f(op, I, l, px)
         end
         @inbounds r[l] = v

@@ -26,6 +26,7 @@ include("setup.jl")
         ("3D periodic box, no body", w->ctor(w)((32,32,32),(1,0,0),8; ν=0.01, perdir=(2,3), T), 5, false, 3e-3, 3e-2),
         ("3D Taylor-Green vortex (fully periodic)", tgv, 10, false, 4e-3, 3e-2),
         ("2D deforming body", w->ctor(w)((64,64),(0,0),2Rd; ν=2Rd/250, T, body=pulsing(SA_F32[32,32], sd)), 8, true, 3e-3, 3e-2),
+        ("2D deforming body on wall", w->ctor(w)((64,32),(0,0),2Rd; ν=2Rd/250, T, body=pulsing(SA_F32[32,0], sd)), 8, true, 3e-3, 3e-2),
         ("2D anti-phase deforming pair", w->ctor(w)((128,64),(0,0),2Rd; ν=2Rd/250, T,
             body=pulsing(SA_F32[32,32], sd)+pulsing(SA_F32[96,32], t->√(2-sd(t)^2))), 8, true, 3e-3, 3e-2)]
         du, dp, na, nb = compare(mk, nstep; remeasure=rem)
@@ -56,9 +57,12 @@ include("setup.jl")
         @test all(Array(sim.flow.u)[2,2:end-1,1] .== 2)   # the kernels use the new uBC
         swap!(sim, (3,0))   # an Int tuple is converted to the flow's eltype
         @test sim.flow.uBC === (3f0,0f0)
-        swap!(sim, (i,x,t)->i==1 ? 1.5f0 : 0f0)   # a function uBC rebuilds the acceleration term too
-        sim_step!(sim)
-        @test all(Array(sim.flow.u)[2,2:end-1,1] .== 1.5f0)
+        flow = WaterLily.setproperties(sim.flow; uBC=(i,x,t)->i==1 ? 1.5f0 : 0f0)   # a function uBC rebuilds the acceleration term too
+        @test_throws MethodError (sim.flow = flow)
+        sim2 = WaterLily.setproperties(sim; flow)
+        @test sim2.flow.u === sim.flow.u && sim2.pois === sim.pois
+        sim_step!(sim2)
+        @test all(Array(sim2.flow.u)[2,2:end-1,1] .== 1.5f0)
     end
     @testset "measure! after a jump in time" begin   # the body moves far past the measure band
         mk(w) = (c = SA[24f0, 32f0]; ctor(w)((128,64), (1,0), 8; T,
@@ -191,7 +195,9 @@ end
                             ("3D plate, two symmetry planes", w->bplate(w), false),
                             ("3D moving sphere", bmoving, true),
                             ("3D deforming sphere", w->bctor(w)((96,48,48),(1,0,0),2Rd; ν=2Rd/250, T,
-                                body=pulsing(SA_F32[24,24,24], sd)), true)]
+                                body=pulsing(SA_F32[24,24,24], sd)), true),
+                            ("2D deforming half circle, symmetry plane", w->bctor(w)((64,32),(0,0),2Rd; ν=2Rd/250, T,
+                                symmetry=(-2,), body=pulsing(SA_F32[32,0], sd)), true)]
         du, dp, na, nb = compare(mk, 5; remeasure=rem)
         @testset "$name" begin
             @test du < 3e-3

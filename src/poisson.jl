@@ -623,14 +623,15 @@ function k_gs2!(ϵi, ϵo, r, op::Op{3}, k0::Int32)
     end
     return nothing
 end
-"Use the fused pair on this level: 3D, at least GS2_CELLS cells, no odd periodic length."
-usegs2(op::Op{3}) = prod(Int.(op.g.n)) >= GS2_CELLS && !oddper(op)
+# Each block of `k_gs2!` marches its z chunk plane by plane, so it needs many blocks per SM to
+# hide the latency; with fewer, two separate half-sweep launches are faster.
+const GS2_MIN_BLOCKS_PER_SM = Ref(16)
+gs2_blocks(g::Grid{3}) = (cld(Int(g.n[1]) - 2, GS2_TX - 2), cld(Int(g.n[2]) - 2, GS2_TY - 2), cld(Int(g.n[3]) - 2, GS2_CH))
+"Use the fused pair on this level: 3D, at least GS2_CELLS cells and GS2_MIN_BLOCKS_PER_SM blocks per SM, no odd periodic length."
+usegs2(op::Op{3}) = prod(Int.(op.g.n)) >= GS2_CELLS && !oddper(op) &&
+    prod(gs2_blocks(op.g)) >= GS2_MIN_BLOCKS_PER_SM[] * nsm()
 usegs2(op::Op) = false
-function gs2!(ϵi, ϵo, r, op::Op{3}, k0)
-    g = op.g
-    bl = (cld(Int(g.n[1]) - 2, GS2_TX - 2), cld(Int(g.n[2]) - 2, GS2_TY - 2), cld(Int(g.n[3]) - 2, GS2_CH))
-    @cuda threads=(GS2_TX, GS2_TY) blocks=bl k_gs2!(ϵi, ϵo, r, op, Int32(k0))
-end
+gs2!(ϵi, ϵo, r, op::Op{3}, k0) = @cuda threads=(GS2_TX, GS2_TY) blocks=gs2_blocks(op.g) k_gs2!(ϵi, ϵo, r, op, Int32(k0))
 
 # ---------------------------------------------------------------- V(1_RBGS, 2_RBGS) cycle
 # Level 1 splits the correction as `prol(cx) + δz`: the smooth coarse solution `cx` stays in
@@ -643,18 +644,49 @@ struct CastF32{S}; a::S; end
 # Apply the mean-residual fix (WaterLily.residual!) to `r` in place when |s| > tiny,
 # and reduce Σ|r| into `ps` (SLOT_R0 for `k_omega!`). Returns immediately when |s| ≤ tiny
 # since `k_resid_src!`/`k_residual!` already populated SLOT_R0.
+# Each thread loops over the last dimension with the grid stride, so the launch has few blocks:
+# the kernel usually returns at once, and a full-grid launch of early exits costs ~45 µs.
 function k_fix_r!(lo, hi, ps, pm, r, op::Op{D}, fixd) where D
     skip_fix(fixd) && return nothing
-    I, ok = cellidx(lo, hi)
-    a = 0f0
-    if ok
-        l = lin(op.g, I)
-        v = getiD(op, l) == 0 ? 0f0 : @inbounds(r[l]) - @inbounds(fixd[1])
-        @inbounds r[l] = v
-        a = abs(v)
+    t = tid3()
+    i = lo[1] + t[1] - i32; j = lo[2] + t[2] - i32
+    a = 0f0; m = 0f0
+    if D == 3
+        ok = (i <= hi[1]) & (j <= hi[2])
+        stride = gridDim().z*blockDim().z
+        k = lo[D] + t[3] - i32
+        while ok & (k <= hi[D])
+            l = lin(op.g, (i, j, k))
+            v = getiD(op, l) == 0 ? 0f0 : @inbounds(r[l]) - @inbounds(fixd[1])
+            @inbounds r[l] = v
+            a += abs(v); m = max(m, abs(v))
+            k += stride
+        end
+    else
+        ok = i <= hi[1]
+        stride = gridDim().y*blockDim().y
+        while ok & (j <= hi[2])
+            l = lin(op.g, (i, j))
+            v = getiD(op, l) == 0 ? 0f0 : @inbounds(r[l]) - @inbounds(fixd[1])
+            @inbounds r[l] = v
+            a += abs(v); m = max(m, abs(v))
+            j += stride
+        end
     end
-    block_partial!(ps, pm, a, a)
+    block_partial!(ps, pm, a, m)
     return nothing
+end
+# Blocks along the strided dimension of `k_fix_r!`: about 8 blocks per SM in total.
+function fix_r!(p, top)
+    g = top.op.g; lo, hi = inside_lo(g), inside_hi(g); D = length(lo)
+    ext = hi .- lo .+ 1
+    th = (32, 8, 1)
+    bxy = D == 3 ? (cld(ext[1], th[1]), cld(ext[2], th[2])) : (cld(ext[1], th[1]),)
+    nlast = clamp(cld(8nsm(), prod(bxy)), 1, cld(ext[D], th[D]))
+    bl = D == 3 ? (bxy..., nlast) : (bxy[1], nlast, 1)
+    checkcap(p.red, prod(bl))
+    @cuda threads=th blocks=bl k_fix_r!(Int32.(lo), Int32.(hi), p.red.ps, p.red.pm, top.r, top.op, p.fixd)
+    return prod(bl)
 end
 # Split red/black layout on level 1: `gb` has size (cld(n1-2, 2), n2, ...).
 # Pair iv = 1:gb.n[1] covers x-indices {2*iv, 2*iv+1} with black at 2*iv+qb, red at 2*iv+(1-qb).
@@ -1366,8 +1398,7 @@ function vrb_body!(p::TPoisson; fix::Bool=false, exclb::Bool=false)
     cp = Per(top.c)
     if fix
         @cuda k_mkfix!(p.fixd, p.red.s, p.nsd)
-        checkcap(p.red, nblocks(inside_lo(g1), inside_hi(g1)))
-        nb = launch(k_fix_r!, inside_lo(g1), inside_hi(g1), p.red.ps, p.red.pm, top.r, top.op, p.fixd; cap=length(p.red.ps))
+        nb = fix_r!(p, top)
         finish!(p.red, nb, p.red.s, p.red.m, SLOT_R0; fixd=p.fixd)
         @cuda k_set_scale!(p.scd, p.red.m, Int32(SLOT_R0))
     end
@@ -1937,7 +1968,7 @@ cfl!(a::TFlow, b::AbstractPoisson; Δt_max=10) = (fetch!(b.red); min(Δt_max, in
 # The Jacobi kernels keep 32×4×2, whose blocks hold whole 2ᵈ coarsening blocks (`FusedR`).
 for k in (:k_gs!, :k_incr!, :k_prol_incr!, :k_resid_src!, :k_resid_biot!, :k_proj!, :k_proj_cfl!,
           :k_incr_proj_1c!, :k_incr_proj_cfl_1c!,
-          :k_fix_r!, :k_pack_reg!, :k_pre_rb16_sp!, :k_pre_rb32!, :k_restrict_rb!, :k_restrict_rb_sp!,
+          :k_pack_reg!, :k_pre_rb16_sp!, :k_pre_rb32!, :k_restrict_rb!, :k_restrict_rb_sp!,
           :k_prol_dz_sp!, :k_vprol_red!, :k_vprol_add!, :k_vgs_s!, :k_vgs_sp!, :k_vblk_coarse!, :k_incr_dz_sp2!)
     @eval kernel_threads(::typeof($k), ::Val{3}, ext) = ext[1]*ext[2] >= BIG_PLANE ? (32, 8, 1) : threads_for(Val(3))
     @eval shrinkable(::typeof($k)) = true

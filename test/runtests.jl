@@ -277,7 +277,10 @@ end
             c = SA[24f0, 30f0, 28f0]
             sim = TurboLily.Simulation(dims, (1, 0, 0), 8; T, perdir, body = AutoBody((x, t) -> √sum(abs2, x .- c) - 10f0))
             lv = sim.pois.levels[1]; op = lv.op
+            thr = TurboLily.GS2_MIN_BLOCKS_PER_SM[]
+            TurboLily.GS2_MIN_BLOCKS_PER_SM[] = 0   # these grids have too few blocks per SM for the default
             @test TurboLily.usegs2(op)
+            TurboLily.GS2_MIN_BLOCKS_PER_SM[] = thr
             r = zeros(T, size(lv.r))
             interior = CartesianIndices(map(n -> 2:(n - 1), size(r)))
             for I in interior

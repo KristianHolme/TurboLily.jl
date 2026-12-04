@@ -101,6 +101,9 @@ threads_for(::Val{2}) = (32,8,1)
 threads_for(::Val{3}) = (32,4,2)
 # block shape of `launch` for kernel `k` over a box of extent `ext`
 kernel_threads(k, ::Val{D}, ext) where D = threads_for(Val(D))
+# Number of SMs of the current device (cached per device).
+const NSM = Dict{Int,Int}()
+nsm() = get!(() -> CUDA.attribute(CUDA.device(), CUDA.DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT), NSM, CUDA.deviceid(CUDA.device()))
 # From this many cells in an x-y plane, the halo planes of a stencil kernel no longer stay in a
 # 6 MB L2 between neighbouring blocks (see AGENTS.md); smaller boxes keep the default shape.
 const BIG_PLANE = 40_000

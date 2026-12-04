@@ -1015,19 +1015,25 @@ function k_vblk_coarse!(lo, hi, xb, zb, rb, op::Op{D}) where D
     return nothing
 end
 # Level-1 FP32 outer update on split R/B buffers: `r -= ω·(A·prol(cx) + A·(δz/sc))`, `x += ω·(prol(cx) + δz/sc)`.
-@inline function incr_cell_sp!(I::NTuple{D,Int32}, r, x, ec::Float32, pe::Pre{D}, o::Op{D}, cx, gc::Grid{D}, c::Per, ω, isc, ::Val{exclb}) where {D,exclb}
-    g = o.g; l = lin(g, I)
+# Loads of one cell for `incr_cell_sp!`, issued before either cell of the pair stores r and x.
+struct IncrPre{D}; l::Int32; cc::Float32; dm::NTuple{D,Float32}; dp::NTuple{D,Float32}; rl::Float32; xl::Float32; end
+@inline function IncrPre(I::NTuple{D,Int32}, r, x, cx, gc::Grid{D}, c::Per, op::Op{D}) where D
+    l = lin(op.g, I)
     Ic = down(I, c); lc = lin(gc, Ic)
     cc = @inbounds cx[lc]
-    dm, dp = aprol_terms(cx, gc, c, o.per, I, Ic, lc, cc)
+    dm, dp = aprol_terms(cx, gc, c, op.per, I, Ic, lc, cc)
+    return IncrPre{D}(l, cc, dm, dp, @inbounds(r[l]), @inbounds(x[l]))
+end
+@inline function incr_cell_sp!(I::NTuple{D,Int32}, r, x, ec::Float32, pe::Pre{D}, o::Op{D}, ip::IncrPre{D}, c::Per, ω, isc, ::Val{exclb}) where {D,exclb}
+    g = o.g; l = ip.l; cc = ip.cc; dm = ip.dm; dp = ip.dp
     if isreg(o, l)
         az = o.Lreg * (aprol_regsum(dm, dp) + isc * (pre_odsum(pe) - Float32(2D) * ec))
     else
         az = aprol_irreg(o, I, l, c, dm, dp) + isc * mult_f(o, I, l, pe)
     end
-    v = @inbounds(r[l]) - ω * az
+    v = ip.rl - ω * az
     @inbounds r[l] = v
-    @inbounds x[l] += ω * (cc + isc * ec)
+    @inbounds x[l] = ip.xl + ω * (cc + isc * ec)
     av = abs(v)
     edge = false
     if exclb
@@ -1068,41 +1074,44 @@ function k_incr_dz_sp2!(lo, hi, ps, pm, r, x, ϵb, ϵr, regb, regr, cx, gc::Grid
             eb_ym = Float32(@inbounds ϵb[lym]); eb_yp = Float32(@inbounds ϵb[lyp])
             eb_zm = Float32(@inbounds ϵb[lzm]); eb_zp = Float32(@inbounds ϵb[lzp])
 
-            ib = Int32(2)*iv + qb
-            if ib <= n1 - i32
-                Ib = (ib, j, k)
+            ib = Int32(2)*iv + qb; ir = Int32(2)*iv + qr
+            Ib = (ib, j, k); Ir = (ir, j, k)
+            okb = ib <= n1 - i32; okr = ir <= n1 - i32
+            # both cells' loads before either cell's stores (no alias information)
+            ipb = IncrPre((min(ib, n1 - i32), j, k), r, x, cx, gc, c, op)
+            ipr = IncrPre((min(ir, n1 - i32), j, k), r, x, cx, gc, c, op)
+            if okb
                 xm = (!op.per[1] & (ib == Int32(2))) ? 0f0 : (qb == 0 ? er_prev : er_c)
                 xp = (!op.per[1] & (ib == n1 - i32)) ? 0f0 : (qb == 0 ? er_c : er_next)
                 ym = (!op.per[2] & (j == Int32(2))) ? 0f0 : er_ym
                 yp = (!op.per[2] & (j == g.n[2] - i32)) ? 0f0 : er_yp
                 zm = (!op.per[3] & (k == Int32(2))) ? 0f0 : er_zm
                 zp = (!op.per[3] & (k == g.n[3] - i32)) ? 0f0 : er_zp
-                av, mv = incr_cell_sp!(Ib, r, x, eb_c, Pre(Ib, eb_c, (xm, ym, zm), (xp, yp, zp)), ob, cx, gc, c, ω, isc, ex)
+                av, mv = incr_cell_sp!(Ib, r, x, eb_c, Pre(Ib, eb_c, (xm, ym, zm), (xp, yp, zp)), ob, ipb, c, ω, isc, ex)
                 a_sum += av; m_max = max(m_max, mv)
             end
-            ir = Int32(2)*iv + qr
-            if ir <= n1 - i32
-                Ir = (ir, j, k)
+            if okr
                 xm = (!op.per[1] & (ir == Int32(2))) ? 0f0 : (qr == 0 ? eb_prev : eb_c)
                 xp = (!op.per[1] & (ir == n1 - i32)) ? 0f0 : (qr == 0 ? eb_c : eb_next)
                 ym = (!op.per[2] & (j == Int32(2))) ? 0f0 : eb_ym
                 yp = (!op.per[2] & (j == g.n[2] - i32)) ? 0f0 : eb_yp
                 zm = (!op.per[3] & (k == Int32(2))) ? 0f0 : eb_zm
                 zp = (!op.per[3] & (k == g.n[3] - i32)) ? 0f0 : eb_zp
-                av, mv = incr_cell_sp!(Ir, r, x, er_c, Pre(Ir, er_c, (xm, ym, zm), (xp, yp, zp)), orr, cx, gc, c, ω, isc, ex)
+                av, mv = incr_cell_sp!(Ir, r, x, er_c, Pre(Ir, er_c, (xm, ym, zm), (xp, yp, zp)), orr, ipr, c, ω, isc, ex)
                 a_sum += av; m_max = max(m_max, mv)
             end
         else
-            ib = Int32(2)*iv + qb
-            if ib <= n1 - i32
-                Ib = (ib, Iv[2])
-                av, mv = incr_cell_sp!(Ib, r, x, eb_c, split_pre(ϵr, ob, gb, Ib, iv, qb, eb_c), ob, cx, gc, c, ω, isc, ex)
+            ib = Int32(2)*iv + qb; ir = Int32(2)*iv + qr
+            Ib = (ib, Iv[2]); Ir = (ir, Iv[2])
+            okb = ib <= n1 - i32; okr = ir <= n1 - i32
+            ipb = IncrPre((min(ib, n1 - i32), Iv[2]), r, x, cx, gc, c, op)
+            ipr = IncrPre((min(ir, n1 - i32), Iv[2]), r, x, cx, gc, c, op)
+            if okb
+                av, mv = incr_cell_sp!(Ib, r, x, eb_c, split_pre(ϵr, ob, gb, Ib, iv, qb, eb_c), ob, ipb, c, ω, isc, ex)
                 a_sum += av; m_max = max(m_max, mv)
             end
-            ir = Int32(2)*iv + qr
-            if ir <= n1 - i32
-                Ir = (ir, Iv[2])
-                av, mv = incr_cell_sp!(Ir, r, x, er_c, split_pre(ϵb, orr, gb, Ir, iv, qr, er_c), orr, cx, gc, c, ω, isc, ex)
+            if okr
+                av, mv = incr_cell_sp!(Ir, r, x, er_c, split_pre(ϵb, orr, gb, Ir, iv, qr, er_c), orr, ipr, c, ω, isc, ex)
                 a_sum += av; m_max = max(m_max, mv)
             end
         end
@@ -1675,6 +1684,18 @@ end
 end
 # `xf`: an XBC to apply the x faces of BC! here (and read the face values BC! will leave),
 # or nothing when BC! was applied before
+# Residual z/Δt - A·x of one cell from the preloaded stencil `px` and face sums `du`, `dv`;
+# 0 where iD = 0. The callers load x, u and V before the flag test, so a regular cell waits
+# for memory once; only irregular cells then load iD and L.
+@inline function resid_val(op::Op{D}, I, l, px, du, dv, useV::Bool, idt) where D
+    if isreg(op, l)
+        op.iDreg == 0f0 && return 0f0
+    else
+        @inbounds(op.iD[l]) == 0f0 && return 0f0
+    end
+    z = (useV && dv != 0f0) ? du - calc_δv(op, I, l) * dv : du
+    return z*idt - mult_f(op, I, l, px)
+end
 function k_resid_src!(lo, hi, ps, ps2, pm, r, x, u, V, op::Op{D}, idt, useV::Bool, xf) where D
     I, ok = cellidx(lo, hi)
     s = 0f0
@@ -1682,17 +1703,13 @@ function k_resid_src!(lo, hi, ps, ps2, pm, r, x, u, V, op::Op{D}, idt, useV::Boo
         g = op.g; per = op.per
         l = lin(g, I)
         px = Pre(AV(x), op, I, l)
-        v = 0f0
-        if getiD(op, l) != 0
-            du = 0f0; dv = 0f0
-            @unroll for i in i32:Int32(D)
-                ci = (i-i32)*g.nc
-                du += uhi(xf, u, I, l, i, g, per) - ulo(xf, u, I, l, i, g, per)
-                useV && (@inbounds dv += V[l+g.s[i]+ci] - V[l+ci])
-            end
-            z = (useV && dv != 0f0) ? du - calc_δv(op, I, l) * dv : du
-            v = z*idt - mult_f(op, I, l, px)
+        du = 0f0; dv = 0f0
+        @unroll for i in i32:Int32(D)
+            ci = (i-i32)*g.nc
+            du += uhi(xf, u, I, l, i, g, per) - ulo(xf, u, I, l, i, g, per)
+            useV && (@inbounds dv += V[l+g.s[i]+ci] - V[l+ci])
         end
+        v = resid_val(op, I, l, px, du, dv, useV, idt)
         @inbounds r[l] = v
         s = v
         xf === nothing || xfaces!(xf, u, I, l, g, uall(u, l, g))
@@ -1710,17 +1727,13 @@ function k_resid_biot!(lo, hi, ps, ps2, pm, r, x, u, V, op::Op{D}, idt, useV::Bo
         g = op.g
         l = lin(g, I)
         px = Pre(AV(x), op, I, l)
-        v = 0f0
-        if getiD(op, l) != 0
-            du = 0f0; dv = 0f0
-            @unroll for i in i32:Int32(D)
-                ci = (i-i32)*g.nc
-                @inbounds du += u[l+g.s[i]+ci] - u[l+ci]
-                useV && (@inbounds dv += V[l+g.s[i]+ci] - V[l+ci])
-            end
-            z = (useV && dv != 0f0) ? du - calc_δv(op, I, l) * dv : du
-            v = z*idt - mult_f(op, I, l, px)
+        du = 0f0; dv = 0f0
+        @unroll for i in i32:Int32(D)
+            ci = (i-i32)*g.nc
+            @inbounds du += u[l+g.s[i]+ci] - u[l+ci]
+            useV && (@inbounds dv += V[l+g.s[i]+ci] - V[l+ci])
         end
+        v = resid_val(op, I, l, px, du, dv, useV, idt)
         @inbounds r[l] = v
         s = v
         edge = false
@@ -1755,6 +1768,31 @@ end
 # Projection out of place (uold → unew) and the CFL flux Σᵢ max(0,u⁺ᵢ) + max(0,-u⁻ᵢ) of each cell
 # (block max in pm), with the face values BC!(u, bc, t; saveexit=exit) leaves after the
 # projection: bc values on non-periodic boundary faces, the old exit face, the periodic copy.
+# Upper neighbour of cell l along d; its periodic copy at the last cell when `wrap`.
+@inline upnb(g::Grid, per, I, l, d, wrap::Bool) =
+    (wrap & per[d] & (I[d] == g.n[d] - i32)) ? l - (g.n[d] - Int32(3)) * g.s[d] : l + g.s[d]
+# Upper-face neighbour values for the projection of a cell's upper faces, loaded before any store:
+# per axis the neighbour index (`upnb`), u and x there, x one cell below it, and its regular flag.
+struct UpPre{D}; lu::NTuple{D,Int32}; uu::NTuple{D,Float32}; xu::NTuple{D,Float32}; xum::NTuple{D,Float32}; ru::NTuple{D,Bool}; end
+@inline function UpPre(u, x, op::Op{3}, I, l, wrap::Bool)
+    g = op.g; per = op.per; nc = g.nc
+    lu = (upnb(g, per, I, l, 1, wrap), upnb(g, per, I, l, 2, wrap), upnb(g, per, I, l, 3, wrap))
+    return UpPre{3}(lu, (@inbounds(u[lu[1]]), @inbounds(u[lu[2] + nc]), @inbounds(u[lu[3] + Int32(2)*nc])),
+        (@inbounds(x[lu[1]]), @inbounds(x[lu[2]]), @inbounds(x[lu[3]])),
+        (@inbounds(x[lu[1] - g.s[1]]), @inbounds(x[lu[2] - g.s[2]]), @inbounds(x[lu[3] - g.s[3]])),
+        (isreg(op, lu[1]), isreg(op, lu[2]), isreg(op, lu[3])))
+end
+@inline function UpPre(u, x, op::Op{2}, I, l, wrap::Bool)
+    g = op.g; per = op.per; nc = g.nc
+    lu = (upnb(g, per, I, l, 1, wrap), upnb(g, per, I, l, 2, wrap))
+    return UpPre{2}(lu, (@inbounds(u[lu[1]]), @inbounds(u[lu[2] + nc])), (@inbounds(x[lu[1]]), @inbounds(x[lu[2]])),
+        (@inbounds(x[lu[1] - g.s[1]]), @inbounds(x[lu[2] - g.s[2]])), (isreg(op, lu[1]), isreg(op, lu[2])))
+end
+# `projv` at the upper neighbour of axis i from the preloaded values
+@inline function projv_up(op::Op, up::UpPre, i, dt)
+    L = up.ru[i] ? op.Lreg : @inbounds(op.L[up.lu[i] + (i-i32)*op.g.nc])
+    return up.uu[i] - dt*L*(up.xu[i] - up.xum[i])
+end
 function k_proj_cfl!(lo, hi, ps, pm, unew, uold, x, op::Op{D}, dt::T, bc::B, t::T, exit::Bool, xf) where {D,T,B}
     I, ok = cellidx(lo, hi)
     m = 0f0
@@ -1762,7 +1800,7 @@ function k_proj_cfl!(lo, hi, ps, pm, unew, uold, x, op::Op{D}, dt::T, bc::B, t::
         g = op.g; per = op.per
         l = lin(g, I)
         r = isreg(op, l)
-        ru = upflags(op, l)
+        upp = UpPre(uold, x, op, I, l, bc !== nothing)
         vs = projall(uold, x, op, l, r, dt)
         @unroll for i in i32:Int32(D)
             @inbounds unew[l+(i-i32)*g.nc] = vs[i]
@@ -1772,17 +1810,14 @@ function k_proj_cfl!(lo, hi, ps, pm, unew, uold, x, op::Op{D}, dt::T, bc::B, t::
             ci = (i-i32)*g.nc; s = g.s[i]; Ii = I[i]; ni = g.n[i]
             v = vs[i]
             lw = (bc !== nothing && (Ii == Int32(2)) & !per[i]) ? bc(i, loc(i, I, T), t) : v
-            up = if Ii < ni - i32
-                projv(uold, x, op, l+s, i, ru[i], dt)
+            up = if (Ii < ni - i32) | ((bc !== nothing) & per[i])
+                projv_up(op, upp, i, dt)
             elseif bc === nothing
-                vup = @inbounds uold[l+s+ci]
+                vup = upp.uu[i]
                 @inbounds unew[l+s+ci] = vup
                 vup
-            elseif per[i]
-                l2 = l - (ni-Int32(3))*s
-                projv(uold, x, op, l2, i, isreg(op, l2), dt)
             elseif exit & (i == i32)
-                @inbounds uold[l+s+ci]
+                upp.uu[i]
             else
                 bc(i, loc(i, setj(I, i, ni), T), t)
             end

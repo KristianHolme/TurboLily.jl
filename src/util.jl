@@ -45,14 +45,14 @@ const AGrid{D} = Union{Grid{D},SGrid{D}}
 @inline lin(g::AGrid{2}, I::NTuple{2,Int32}) = i32 + (I[1]-i32) + (I[2]-i32)*g.s[2]
 @inline function coords(g::Grid{3}, l::Int32)
     l0 = l - i32
-    k = l0 ÷ g.s[3]; r = l0 - k*g.s[3]
-    j = r ÷ g.s[2]; i = r - j*g.s[2]
+    k = Base.udiv_int(l0, g.s[3]); r = l0 - k * g.s[3]
+    j = Base.udiv_int(r, g.s[2]);  i = r - j * g.s[2]
     return (i + i32, j + i32, k + i32)
 end
 @inline function coords(g::Grid{2}, l::Int32)
     l0 = l - i32
-    j = l0 ÷ g.s[2]
-    return (l0 - j*g.s[2] + i32, j + i32)
+    j = Base.udiv_int(l0, g.s[2])
+    return (l0 - j * g.s[2] + i32, j + i32)
 end
 @inline shift(I::NTuple{D,Int32}, j, k) where D = ntuple(d-> d==j ? I[d]+Int32(k) : I[d], Val(D))
 @inline setj(I::NTuple{D,Int32}, j, k) where D = ntuple(d-> d==j ? Int32(k) : I[d], Val(D))
@@ -104,9 +104,24 @@ kernel_threads(k, ::Val{D}, ext) where D = threads_for(Val(D))
 # Number of SMs of the current device (cached per device).
 const NSM = Dict{Int,Int}()
 nsm() = get!(() -> CUDA.attribute(CUDA.device(), CUDA.DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT), NSM, CUDA.deviceid(CUDA.device()))
+const HOPPER_BACKEND = Ref{Symbol}(:auto)   # :auto | :hopper | :generic
+const IS_HOPPER = Dict{Int,Bool}()
+is_hopper_gpu() = get!(() -> (c = CUDA.capability(CUDA.device()); c >= v"9.0" || c == v"8.0"), IS_HOPPER, CUDA.deviceid(CUDA.device()))
+const IS_SM90 = Dict{Int,Bool}()
+is_sm90() = get!(() -> CUDA.capability(CUDA.device()) >= v"9.0", IS_SM90, CUDA.deviceid(CUDA.device()))
+use_hopper() = HOPPER_BACKEND[] === :hopper || (HOPPER_BACKEND[] === :auto && is_hopper_gpu())
 # From this many cells in an x-y plane, the halo planes of a stencil kernel no longer stay in a
 # 6 MB L2 between neighbouring blocks (see AGENTS.md); smaller boxes keep the default shape.
 const BIG_PLANE = 40_000
+
+@inline rd_dt(x::Float32) = x
+@inline rd_dt(sp::CuDeviceVector{Float32}) = @inbounds sp[1]
+@inline rd_idt(x::Float32) = x
+@inline rd_idt(sp::CuDeviceVector{Float32}) = @inbounds sp[2]
+@inline rd_dt_full(x::Float32) = x
+@inline rd_dt_full(sp::CuDeviceVector{Float32}) = @inbounds sp[3]
+@inline rd_tiny(x::Float32) = x
+@inline rd_tiny(sp::CuDeviceVector{Float32}) = @inbounds sp[4]
 
 """
     launch(k, lo, hi, args...)
@@ -264,9 +279,9 @@ end
     t = flat_tid()
     nt = blockDim().x*blockDim().y*blockDim().z
     s, m = warp_red(s, m)
-    lane = t % Int32(32) + i32
-    wid = t ÷ Int32(32) + i32
-    nw = (nt + Int32(31)) ÷ Int32(32)
+    lane = (t & Int32(31)) + i32
+    wid = (t >> Int32(5)) + i32
+    nw = (nt + Int32(31)) >> Int32(5)
     lane == i32 && (@inbounds shs[wid] = s; @inbounds shm[wid] = m)
     sync_threads()
     if wid == i32
@@ -285,23 +300,23 @@ end
     end
     return nothing
 end
-"Write this block's (sum1, sum2, max) partials to `ps/ps2/pm[block]`."
-@inline function block_partial2!(ps, ps2, pm, s1::Float32, s2::Float32, m::Float32)
+"Write this block's (sum1, sum2, max) partials to `ps/ps2/pm[off + block]`."
+@inline function block_partial2_off!(ps, ps2, pm, off::Int32, s1::Float32, s2::Float32, m::Float32)
     shs1 = CuStaticSharedArray(Float32, 32)
     shs2 = CuStaticSharedArray(Float32, 32)
     shm = CuStaticSharedArray(Float32, 32)
     t = flat_tid()
     nt = blockDim().x*blockDim().y*blockDim().z
-    off = Int32(16)
-    while off > 0
-        s1 += shfl_down_sync(0xffffffff, s1, off)
-        s2 += shfl_down_sync(0xffffffff, s2, off)
-        m = max(m, shfl_down_sync(0xffffffff, m, off))
-        off >>= 1
+    offw = Int32(16)
+    while offw > 0
+        s1 += shfl_down_sync(0xffffffff, s1, offw)
+        s2 += shfl_down_sync(0xffffffff, s2, offw)
+        m = max(m, shfl_down_sync(0xffffffff, m, offw))
+        offw >>= 1
     end
-    lane = t % Int32(32) + i32
-    wid = t ÷ Int32(32) + i32
-    nw = (nt + Int32(31)) ÷ Int32(32)
+    lane = (t & Int32(31)) + i32
+    wid = (t >> Int32(5)) + i32
+    nw = (nt + Int32(31)) >> Int32(5)
     if lane == i32
         @inbounds shs1[wid] = s1; @inbounds shs2[wid] = s2; @inbounds shm[wid] = m
     end
@@ -310,20 +325,23 @@ end
         s1 = lane <= nw ? @inbounds(shs1[lane]) : 0f0
         s2 = lane <= nw ? @inbounds(shs2[lane]) : 0f0
         m = lane <= nw ? @inbounds(shm[lane]) : 0f0
-        off = Int32(16)
-        while off > 0
-            s1 += shfl_down_sync(0xffffffff, s1, off)
-            s2 += shfl_down_sync(0xffffffff, s2, off)
-            m = max(m, shfl_down_sync(0xffffffff, m, off))
-            off >>= 1
+        offw = Int32(16)
+        while offw > 0
+            s1 += shfl_down_sync(0xffffffff, s1, offw)
+            s2 += shfl_down_sync(0xffffffff, s2, offw)
+            m = max(m, shfl_down_sync(0xffffffff, m, offw))
+            offw >>= 1
         end
         if lane == i32
-            b = flat_bid()
+            b = off + flat_bid()
             @inbounds ps[b] = s1; @inbounds ps2[b] = s2; @inbounds pm[b] = m
         end
     end
     return nothing
 end
+"Write this block's (sum1, sum2, max) partials to `ps/ps2/pm[block]`."
+@inline block_partial2!(ps, ps2, pm, s1::Float32, s2::Float32, m::Float32) =
+    block_partial2_off!(ps, ps2, pm, Int32(0), s1, s2, m)
 @inline function warp_red_sm2(s::Union{Float32,Float64}, m1::Float32, m2::Float32)
     off = Int32(16)
     while off > 0
@@ -341,9 +359,9 @@ end
     t = flat_tid()
     nt = blockDim().x*blockDim().y*blockDim().z
     s, m1, m2 = warp_red_sm2(s, m1, m2)
-    lane = t % Int32(32) + i32
-    wid = t ÷ Int32(32) + i32
-    nw = (nt + Int32(31)) ÷ Int32(32)
+    lane = (t & Int32(31)) + i32
+    wid = (t >> Int32(5)) + i32
+    nw = (nt + Int32(31)) >> Int32(5)
     lane == i32 && (@inbounds shs[wid] = s; @inbounds shm1[wid] = m1; @inbounds shm2[wid] = m2)
     sync_threads()
     if wid == i32
@@ -371,9 +389,9 @@ end
     t = flat_tid()
     nt = blockDim().x*blockDim().y*blockDim().z
     s1, s2, m = warp_red2(s1, s2, m)
-    lane = t % Int32(32) + i32
-    wid = t ÷ Int32(32) + i32
-    nw = (nt + Int32(31)) ÷ Int32(32)
+    lane = (t & Int32(31)) + i32
+    wid = (t >> Int32(5)) + i32
+    nw = (nt + Int32(31)) >> Int32(5)
     lane == i32 && (@inbounds shs1[wid] = s1; @inbounds shs2[wid] = s2; @inbounds shm[wid] = m)
     sync_threads()
     if wid == i32

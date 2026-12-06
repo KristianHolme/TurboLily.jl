@@ -58,19 +58,20 @@ function k_measure!(lo, hi, μ₀, μ₁, V, σ, near_prev, body::B, t::T, d²::
     d = zero(T)
     if ok
         d = fast_sdf(body, loc(0, I, T), t)
-        @inbounds σ[l] = d
         near = d^2 < d²
+        near && (@inbounds σ[l] = d)
     end
     wappend!(nearl, stat, 4, near, l)
     prev = ok ? @inbounds(near_prev[l]) : 0x00
-    changed = ok & (near | (prev != (d < 0 ? 0x02 : 0x00)))
+    state = near ? 0x01 : (d < 0 ? 0x02 : 0x00)
+    changed = ok & (near | (prev != state))
     warp_box!(stat, 4, changed, I)
     @unroll for i in i32:Int32(D)
         li = l + (i-i32)*g.nc
         cls = 0
         if ok & !near
             m0 = d < 0 ? zero(T) : one(T)
-            if prev != (d < 0 ? 0x02 : 0x00)    # was near, or changed side
+            if prev != state    # was near, or changed side
                 @inbounds V[li] = zero(T)
                 @inbounds μ₀[li] = m0
                 @unroll for j in i32:Int32(D)
@@ -82,7 +83,7 @@ function k_measure!(lo, hi, μ₀, μ₁, V, σ, near_prev, body::B, t::T, d²::
         end
         wappend!(band, stat, 1, cls == 1, li)
     end
-    ok && (@inbounds near_prev[l] = near ? 0x01 : d < 0 ? 0x02 : 0x00)
+    (ok & (state != prev)) && (@inbounds near_prev[l] = state)
     return nothing
 end
 function k_measure_near!(cap, nearl, μ₀, μ₁, V, σ, body::B, t::T, ϵ::T, d²::T, g::Grid{D},

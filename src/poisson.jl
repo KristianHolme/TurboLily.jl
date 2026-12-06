@@ -256,6 +256,9 @@ mutable struct TPoisson{T,S,V,D,R,P,M<:MultiLevelPoisson{T,S,V},PD<:NTuple} <: A
     streak1 :: Int8                  # consecutive 1-iter solves for w == 1 (predictor)
     streak2 :: Int8                  # consecutive 1-iter solves for w != 1 (corrector)
     cfl_ready :: Bool                # whether `mom_project!` already fetched `SLOT_PROJ_CFL`
+    sparams :: CuVector{Float32}     # [dt_proj, idt_proj, dt_full, tiny] for graphed half-steps
+    step_graphs :: Dict{Any,Any}     # cached CUDA graphs for 1-cycle half-steps
+    step_seen :: Set{Any}
 end
 function TPoisson(x::AbstractArray{T,D}, L, z; perdir=(), dirty=nothing) where {T,D}
     ml = MultiLevelPoisson(x, L, z; perdir)
@@ -290,7 +293,7 @@ function TPoisson(x::AbstractArray{T,D}, L, z; perdir=(), dirty=nothing) where {
         CUDA.ones(Float32, 2), CUDA.zeros(Float32, 2), CUDA.zeros(Float64, 1),
         Dict{GraphKey,Union{Nothing,CuGraphExec}}(), Set{GraphKey}(), dirty,
         gb, ϵb, ϵr, rb, rr, reg_rb, regb, regr, CuVector{Float32}(Float32[1f0, 1f0]), usevrb,
-        Int8(0), Int8(0), false)
+        Int8(0), Int8(0), false, CUDA.zeros(Float32, 4), Dict{Any,Any}(), Set{Any}())
     finish_update!(p)
 end
 TPoisson(flow::AbstractFlow) = TPoisson(flow.p, flow.μ₀, flow.σ; perdir=flow.perdir, dirty = flow isa TFlow ? flow.dirty : nothing)
@@ -395,7 +398,7 @@ end
 end
 # piecewise-constant prolongation of the coarse solution
 @inline function down(I::NTuple{D,Int32}, c) where D
-    ntuple(d-> c[d] ? (I[d]+Int32(2))÷Int32(2) : I[d], Val(D))
+    ntuple(d-> c[d] ? (I[d]+Int32(2)) >> i32 : I[d], Val(D))
 end
 @inline function wrapI(g::Grid{D}, I, per) where D
     ntuple(Val(D)) do d
@@ -1024,16 +1027,18 @@ struct IncrPre{D}; l::Int32; cc::Float32; dm::NTuple{D,Float32}; dp::NTuple{D,Fl
     dm, dp = aprol_terms(cx, gc, c, op.per, I, Ic, lc, cc)
     return IncrPre{D}(l, cc, dm, dp, @inbounds(r[l]), @inbounds(x[l]))
 end
-@inline function incr_cell_sp!(I::NTuple{D,Int32}, r, x, ec::Float32, pe::Pre{D}, o::Op{D}, ip::IncrPre{D}, c::Per, ω, isc, ::Val{exclb}) where {D,exclb}
-    g = o.g; l = ip.l; cc = ip.cc; dm = ip.dm; dp = ip.dp
+@inline function incr_cell_sp!(I::NTuple{D,Int32}, r, x, l::Int32, rl::Float32, xl::Float32, cc::Float32,
+                               dm::NTuple{D,Float32}, dp::NTuple{D,Float32}, ec::Float32, pe::Pre{D}, o::Op{D},
+                               c::Per, ω, isc, ::Val{exclb}) where {D,exclb}
+    g = o.g
     if isreg(o, l)
         az = o.Lreg * (aprol_regsum(dm, dp) + isc * (pre_odsum(pe) - Float32(2D) * ec))
     else
         az = aprol_irreg(o, I, l, c, dm, dp) + isc * mult_f(o, I, l, pe)
     end
-    v = ip.rl - ω * az
+    v = rl - ω * az
     @inbounds r[l] = v
-    @inbounds x[l] = ip.xl + ω * (cc + isc * ec)
+    @inbounds x[l] = xl + ω * (cc + isc * ec)
     av = abs(v)
     edge = false
     if exclb
@@ -1077,28 +1082,68 @@ function k_incr_dz_sp2!(lo, hi, ps, pm, r, x, ϵb, ϵr, regb, regr, cx, gc::Grid
             ib = Int32(2)*iv + qb; ir = Int32(2)*iv + qr
             Ib = (ib, j, k); Ir = (ir, j, k)
             okb = ib <= n1 - i32; okr = ir <= n1 - i32
-            # both cells' loads before either cell's stores (no alias information)
-            ipb = IncrPre((min(ib, n1 - i32), j, k), r, x, cx, gc, c, op)
-            ipr = IncrPre((min(ir, n1 - i32), j, k), r, x, cx, gc, c, op)
-            if okb
-                xm = (!op.per[1] & (ib == Int32(2))) ? 0f0 : (qb == 0 ? er_prev : er_c)
-                xp = (!op.per[1] & (ib == n1 - i32)) ? 0f0 : (qb == 0 ? er_c : er_next)
-                ym = (!op.per[2] & (j == Int32(2))) ? 0f0 : er_ym
-                yp = (!op.per[2] & (j == g.n[2] - i32)) ? 0f0 : er_yp
-                zm = (!op.per[3] & (k == Int32(2))) ? 0f0 : er_zm
-                zp = (!op.per[3] & (k == g.n[3] - i32)) ? 0f0 : er_zp
-                av, mv = incr_cell_sp!(Ib, r, x, eb_c, Pre(Ib, eb_c, (xm, ym, zm), (xp, yp, zp)), ob, ipb, c, ω, isc, ex)
-                a_sum += av; m_max = max(m_max, mv)
-            end
-            if okr
-                xm = (!op.per[1] & (ir == Int32(2))) ? 0f0 : (qr == 0 ? eb_prev : eb_c)
-                xp = (!op.per[1] & (ir == n1 - i32)) ? 0f0 : (qr == 0 ? eb_c : eb_next)
-                ym = (!op.per[2] & (j == Int32(2))) ? 0f0 : eb_ym
-                yp = (!op.per[2] & (j == g.n[2] - i32)) ? 0f0 : eb_yp
-                zm = (!op.per[3] & (k == Int32(2))) ? 0f0 : eb_zm
-                zp = (!op.per[3] & (k == g.n[3] - i32)) ? 0f0 : eb_zp
-                av, mv = incr_cell_sp!(Ir, r, x, er_c, Pre(Ir, er_c, (xm, ym, zm), (xp, yp, zp)), orr, ipr, c, ω, isc, ex)
-                a_sum += av; m_max = max(m_max, mv)
+            Ib_c = (min(ib, n1 - i32), j, k); Ir_c = (min(ir, n1 - i32), j, k)
+            lbf = lin(g, Ib_c); lrf = lin(g, Ir_c)
+            # Both cells' coarse/r/x loads issued before either cell's stores; deduplicate cx when c[1].
+            if c[1]
+                Ic_p = (iv + i32, c[2] ? (j + Int32(2)) >> i32 : j, c[3] ? (k + Int32(2)) >> i32 : k)
+                lc_p = lin(gc, Ic_p)
+                cc_p = @inbounds cx[lc_p]
+                d2m_p, d2p_p = coarse_d1(cx, gc, Ic_p, lc_p, j, 2, c[2], op.per, cc_p)
+                d3m_p, d3p_p = coarse_d1(cx, gc, Ic_p, lc_p, k, 3, c[3], op.per, cc_p)
+                dx_ev = @inbounds(cx[nbm(gc, Ic_p, lc_p, 1, op.per)]) - cc_p
+                dx_od = @inbounds(cx[nbp(gc, Ic_p, lc_p, 1, op.per)]) - cc_p
+                rb_v = @inbounds r[lbf]; xb_v = @inbounds x[lbf]
+                rr_v = @inbounds r[lrf]; xr_v = @inbounds x[lrf]
+                if okb
+                    xm = (!op.per[1] & (ib == Int32(2))) ? 0f0 : (qb == 0 ? er_prev : er_c)
+                    xp = (!op.per[1] & (ib == n1 - i32)) ? 0f0 : (qb == 0 ? er_c : er_next)
+                    ym = (!op.per[2] & (j == Int32(2))) ? 0f0 : er_ym
+                    yp = (!op.per[2] & (j == g.n[2] - i32)) ? 0f0 : er_yp
+                    zm = (!op.per[3] & (k == Int32(2))) ? 0f0 : er_zm
+                    zp = (!op.per[3] & (k == g.n[3] - i32)) ? 0f0 : er_zp
+                    av, mv = incr_cell_sp!(Ib, r, x, lbf, rb_v, xb_v, cc_p,
+                                           (qb == Int32(0) ? dx_ev : dx_od, d2m_p, d3m_p), (0f0, d2p_p, d3p_p),
+                                           eb_c, Pre(Ib, eb_c, (xm, ym, zm), (xp, yp, zp)), ob, c, ω, isc, ex)
+                    a_sum += av; m_max = max(m_max, mv)
+                end
+                if okr
+                    xm = (!op.per[1] & (ir == Int32(2))) ? 0f0 : (qr == 0 ? eb_prev : eb_c)
+                    xp = (!op.per[1] & (ir == n1 - i32)) ? 0f0 : (qr == 0 ? eb_c : eb_next)
+                    ym = (!op.per[2] & (j == Int32(2))) ? 0f0 : eb_ym
+                    yp = (!op.per[2] & (j == g.n[2] - i32)) ? 0f0 : eb_yp
+                    zm = (!op.per[3] & (k == Int32(2))) ? 0f0 : eb_zm
+                    zp = (!op.per[3] & (k == g.n[3] - i32)) ? 0f0 : eb_zp
+                    av, mv = incr_cell_sp!(Ir, r, x, lrf, rr_v, xr_v, cc_p,
+                                           (qr == Int32(0) ? dx_ev : dx_od, d2m_p, d3m_p), (0f0, d2p_p, d3p_p),
+                                           er_c, Pre(Ir, er_c, (xm, ym, zm), (xp, yp, zp)), orr, c, ω, isc, ex)
+                    a_sum += av; m_max = max(m_max, mv)
+                end
+            else
+                ipb = IncrPre(Ib_c, r, x, cx, gc, c, op)
+                ipr = IncrPre(Ir_c, r, x, cx, gc, c, op)
+                if okb
+                    xm = (!op.per[1] & (ib == Int32(2))) ? 0f0 : (qb == 0 ? er_prev : er_c)
+                    xp = (!op.per[1] & (ib == n1 - i32)) ? 0f0 : (qb == 0 ? er_c : er_next)
+                    ym = (!op.per[2] & (j == Int32(2))) ? 0f0 : er_ym
+                    yp = (!op.per[2] & (j == g.n[2] - i32)) ? 0f0 : er_yp
+                    zm = (!op.per[3] & (k == Int32(2))) ? 0f0 : er_zm
+                    zp = (!op.per[3] & (k == g.n[3] - i32)) ? 0f0 : er_zp
+                    av, mv = incr_cell_sp!(Ib, r, x, lbf, ipb.rl, ipb.xl, ipb.cc, ipb.dm, ipb.dp,
+                                           eb_c, Pre(Ib, eb_c, (xm, ym, zm), (xp, yp, zp)), ob, c, ω, isc, ex)
+                    a_sum += av; m_max = max(m_max, mv)
+                end
+                if okr
+                    xm = (!op.per[1] & (ir == Int32(2))) ? 0f0 : (qr == 0 ? eb_prev : eb_c)
+                    xp = (!op.per[1] & (ir == n1 - i32)) ? 0f0 : (qr == 0 ? eb_c : eb_next)
+                    ym = (!op.per[2] & (j == Int32(2))) ? 0f0 : eb_ym
+                    yp = (!op.per[2] & (j == g.n[2] - i32)) ? 0f0 : eb_yp
+                    zm = (!op.per[3] & (k == Int32(2))) ? 0f0 : eb_zm
+                    zp = (!op.per[3] & (k == g.n[3] - i32)) ? 0f0 : eb_zp
+                    av, mv = incr_cell_sp!(Ir, r, x, lrf, ipr.rl, ipr.xl, ipr.cc, ipr.dm, ipr.dp,
+                                           er_c, Pre(Ir, er_c, (xm, ym, zm), (xp, yp, zp)), orr, c, ω, isc, ex)
+                    a_sum += av; m_max = max(m_max, mv)
+                end
             end
         else
             ib = Int32(2)*iv + qb; ir = Int32(2)*iv + qr
@@ -1107,11 +1152,13 @@ function k_incr_dz_sp2!(lo, hi, ps, pm, r, x, ϵb, ϵr, regb, regr, cx, gc::Grid
             ipb = IncrPre((min(ib, n1 - i32), Iv[2]), r, x, cx, gc, c, op)
             ipr = IncrPre((min(ir, n1 - i32), Iv[2]), r, x, cx, gc, c, op)
             if okb
-                av, mv = incr_cell_sp!(Ib, r, x, eb_c, split_pre(ϵr, ob, gb, Ib, iv, qb, eb_c), ob, ipb, c, ω, isc, ex)
+                av, mv = incr_cell_sp!(Ib, r, x, ipb.l, ipb.rl, ipb.xl, ipb.cc, ipb.dm, ipb.dp,
+                                       eb_c, split_pre(ϵr, ob, gb, Ib, iv, qb, eb_c), ob, c, ω, isc, ex)
                 a_sum += av; m_max = max(m_max, mv)
             end
             if okr
-                av, mv = incr_cell_sp!(Ir, r, x, er_c, split_pre(ϵb, orr, gb, Ir, iv, qr, er_c), orr, ipr, c, ω, isc, ex)
+                av, mv = incr_cell_sp!(Ir, r, x, ipr.l, ipr.rl, ipr.xl, ipr.cc, ipr.dm, ipr.dp,
+                                       er_c, split_pre(ϵb, orr, gb, Ir, iv, qr, er_c), orr, c, ω, isc, ex)
                 a_sum += av; m_max = max(m_max, mv)
             end
         end
@@ -1273,10 +1320,14 @@ Adapt.@adapt_structure DLevel
 @inline boxlen(e::NTuple{3,Int32}) = e[1]*e[2]*e[3]
 @inline boxlen(e::NTuple{2,Int32}) = e[1]*e[2]
 @inline function unravel(k::Int32, lo::NTuple{3,Int32}, e::NTuple{3,Int32})
-    q = k ÷ e[1]
-    return (lo[1] + k - q*e[1], lo[2] + q % e[2], lo[3] + q ÷ e[2])
+    q = Base.udiv_int(k, e[1])
+    z = Base.udiv_int(q, e[2])
+    return (lo[1] + k - q * e[1], lo[2] + q - z * e[2], lo[3] + z)
 end
-@inline unravel(k::Int32, lo::NTuple{2,Int32}, e::NTuple{2,Int32}) = (lo[1] + k % e[1], lo[2] + k ÷ e[1])
+@inline function unravel(k::Int32, lo::NTuple{2,Int32}, e::NTuple{2,Int32})
+    q = Base.udiv_int(k, e[1])
+    return (lo[1] + k - q * e[1], lo[2] + q)
+end
 @inline inner(g::Grid{D}) where D = (ntuple(_->Int32(2), Val(D)), ntuple(d-> g.n[d]-Int32(2), Val(D)))
 # each pass: thread t takes cells t, t+nt, … of its box, then the block synchronises
 @inline function b_jacobi!(op::Op, rn, r, x)
@@ -1373,7 +1424,17 @@ function vrb_coarse!(p::TPoisson, l::Int, lb::Int)
     cp = Per(fine.c)
     lo, hi = gs_range_x(gf)
     launch(k_pre_rb32!, lo, hi, fine.ϵ, fine.r, fine.op)
-    launch(k_restrict_rb!, inside_lo(gc), inside_hi(gc), coarse.r, coarse.x, gc, fine.ϵ, fine.op, cp, p.scd)
+    D = length(gf.n)
+    full3 = D == 3 && all(fine.c) &&
+            (gf.n[1] - 2 == 2 * (gc.n[1] - 2)) &&
+            (gf.n[2] - 2 == 2 * (gc.n[2] - 2)) &&
+            (gf.n[3] - 2 == 2 * (gc.n[3] - 2))
+    if use_hopper() && full3
+        launch(k_restrict_rb_coarse_hopper!, inside_lo(gc), inside_hi(gc), coarse.r, coarse.x, gc, fine.ϵ, fine.op)
+    else
+        launch(k_restrict_rb!, inside_lo(gc), inside_hi(gc), coarse.r, coarse.x, gc, fine.ϵ, fine.op, cp, p.scd)
+    end
+    vgs_k = (use_hopper() && D == 3) ? k_vgs_s_hopper! : k_vgs_s!
     if l + 1 == lb
         bottom!(p, lb; swap=false)
     elseif l + 1 < length(p.levels)
@@ -1383,7 +1444,7 @@ function vrb_coarse!(p::TPoisson, l::Int, lb::Int)
         clo, chi = gs_range_x(gc)
         launch(k_pre_rb32!, clo, chi, coarse.x, coarse.r, coarse.op)
         for k0 in (Int32(2), Int32(1), Int32(2), Int32(1))
-            launch(k_vgs_s!, clo, chi, coarse.x, coarse.r, coarse.op, k0)
+            launch(vgs_k, clo, chi, coarse.x, coarse.r, coarse.op, k0)
         end
     end
     if usegs2(fine.op)
@@ -1391,10 +1452,18 @@ function vrb_coarse!(p::TPoisson, l::Int, lb::Int)
         gs2!(fine.z, fine.ϵ, fine.r, fine.op, 2)
         gs2!(fine.ϵ, fine.x, fine.r, fine.op, 2)
     else
-        launch(k_vprol_red!, inside_lo(gf), inside_hi(gf), fine.z, fine.ϵ, coarse.x, gc, cp, fine.r, fine.op)
-        launch(k_vgs_s!, lo, hi, fine.z, fine.r, fine.op, Int32(1))
-        launch(k_vgs_s!, lo, hi, fine.z, fine.r, fine.op, Int32(2))
-        launch(k_vblk_coarse!, inside_lo(gf), inside_hi(gf), fine.x, fine.z, fine.r, fine.op)
+        if use_hopper() && D == 3
+            launch(k_vprol_red_hopper!, lo, hi, fine.z, fine.ϵ, coarse.x, gc, cp, fine.r, fine.op)
+        else
+            launch(k_vprol_red!, inside_lo(gf), inside_hi(gf), fine.z, fine.ϵ, coarse.x, gc, cp, fine.r, fine.op)
+        end
+        launch(vgs_k, lo, hi, fine.z, fine.r, fine.op, Int32(1))
+        launch(vgs_k, lo, hi, fine.z, fine.r, fine.op, Int32(2))
+        if use_hopper() && D == 3
+            launch(k_vblk_coarse_hopper!, lo, hi, fine.x, fine.z, fine.r, fine.op)
+        else
+            launch(k_vblk_coarse!, inside_lo(gf), inside_hi(gf), fine.x, fine.z, fine.r, fine.op)
+        end
     end
     return nothing
 end
@@ -1413,7 +1482,11 @@ function vrb_body!(p::TPoisson; fix::Bool=false, exclb::Bool=false)
     end
     slo, shi = split_range(g1, gb)
     launch(k_pre_rb16_sp!, slo, shi, p.ϵb, top.r, p.regb, top.op, gb, p.scd)
-    launch(k_restrict_rb_sp!, inside_lo(g2), inside_hi(g2), c2.r, c2.x, g2, p.ϵb, p.regr, top.op, gb, cp, p.scd)
+    if use_hopper() && length(g1.n) == 3
+        launch_restrict_rb_sp_hopper!(p, p.ϵb)
+    else
+        launch(k_restrict_rb_sp!, inside_lo(g2), inside_hi(g2), c2.r, c2.x, g2, p.ϵb, p.regr, top.op, gb, cp, p.scd)
+    end
     if 2 == lb
         bottom!(p, lb; swap=false)
     elseif 2 < length(p.levels)
@@ -1421,15 +1494,24 @@ function vrb_body!(p::TPoisson; fix::Bool=false, exclb::Bool=false)
     else
         clo, chi = gs_range_x(g2)
         launch(k_pre_rb32!, clo, chi, c2.x, c2.r, c2.op)
+        vgs_k = (use_hopper() && length(g1.n) == 3) ? k_vgs_s_hopper! : k_vgs_s!
         for k0 in (Int32(2), Int32(1), Int32(2), Int32(1))
-            launch(k_vgs_s!, clo, chi, c2.x, c2.r, c2.op, k0)
+            launch(vgs_k, clo, chi, c2.x, c2.r, c2.op, k0)
         end
     end
-    launch(k_prol_dz_sp!, slo, shi, p.ϵb, p.ϵr, p.rb, p.rr, p.regb, p.regr, c2.x, g2, cp, top.r, top.op, gb, p.scd)
-    launch(k_vgs_sp!, slo, shi, p.ϵb, p.ϵr, p.rb, p.regb, top.op, gb, Int32(1))
-    launch(k_vgs_sp!, slo, shi, p.ϵr, p.ϵb, p.rr, p.regr, top.op, gb, Int32(2))
-    launch(k_vgs_sp!, slo, shi, p.ϵb, p.ϵr, p.rb, p.regb, top.op, gb, Int32(1))
-    !exclb && launch(k_vgs_sp!, slo, shi, p.ϵr, p.ϵb, p.rr, p.regr, top.op, gb, Int32(2))
+    if use_hopper() && length(g1.n) == 3
+        launch_prol_dz_sp_hopper!(p.ϵb, p.ϵr, p.rb, p.rr, p.regb, p.regr, c2.x, g2, cp, top.r, top.op, gb, p.scd)
+        launch_vgs_sp_hopper!(p.ϵb, p.ϵr, p.rb, p.regb, top.op, gb, Int32(1))
+        launch_vgs_sp_hopper!(p.ϵr, p.ϵb, p.rr, p.regr, top.op, gb, Int32(2))
+        launch_vgs_sp_hopper!(p.ϵb, p.ϵr, p.rb, p.regb, top.op, gb, Int32(1))
+        !exclb && launch_vgs_sp_hopper!(p.ϵr, p.ϵb, p.rr, p.regr, top.op, gb, Int32(2))
+    else
+        launch(k_prol_dz_sp!, slo, shi, p.ϵb, p.ϵr, p.rb, p.rr, p.regb, p.regr, c2.x, g2, cp, top.r, top.op, gb, p.scd)
+        launch(k_vgs_sp!, slo, shi, p.ϵb, p.ϵr, p.rb, p.regb, top.op, gb, Int32(1))
+        launch(k_vgs_sp!, slo, shi, p.ϵr, p.ϵb, p.rr, p.regr, top.op, gb, Int32(2))
+        launch(k_vgs_sp!, slo, shi, p.ϵb, p.ϵr, p.rb, p.regb, top.op, gb, Int32(1))
+        !exclb && launch(k_vgs_sp!, slo, shi, p.ϵr, p.ϵb, p.rr, p.regr, top.op, gb, Int32(2))
+    end
     return nothing
 end
 # One V-cycle iteration: scaled Float16 `δz` (split R/B layout) + exact Float32 `prol(cx)` on level 1
@@ -1548,6 +1630,22 @@ function capture_graph(f::F, p::TPoisson) where F
     end
     return ex
 end
+function graphed_seq!(f::F, graphs, seen, key) where F
+    if haskey(graphs, key)
+        ex = graphs[key]
+        ex === nothing ? f() : CUDA.launch(ex)
+    elseif key in seen
+        ex = capture_stream_graph(f)
+        graphs[key] = ex
+        ex === nothing ? f() : CUDA.launch(ex)
+    else
+        if length(graphs) >= 64
+            empty!(graphs); empty!(seen)
+        end
+        push!(seen, key); f()
+    end
+    return nothing
+end
 # one multigrid iteration: V-cycle, fine smoothing with norms (Σ|r|, max|r|) into slot 3, ω update
 function iteration!(p::TPoisson; fix=false, exclb=false, adapt=true)
     graphed!(p, (fix, exclb, adapt, false)) do
@@ -1568,9 +1666,16 @@ Multigrid iterations on `A x = z` where the level-1 residual `r` (uncorrected, w
 sum in slot `SLOT_RSUM` of `p.red`) was set by the caller. Convergence is tested on `scale·r`, so a
 caller solving for `p = x/Δt` passes `scale = Δt` and WaterLily's tolerances keep their meaning.
 """
-function k_init_solve!(fixd, ωd, tiny::Float32)
-    @inbounds fixd[1] = 0f0; @inbounds fixd[2] = tiny
+function k_init_solve!(fixd, ωd, tiny)
+    @inbounds fixd[1] = 0f0; @inbounds fixd[2] = rd_tiny(tiny)
     @inbounds ωd[1] = 1f0; @inbounds ωd[2] = 1f0
+    return nothing
+end
+function k_set_flow_params!(sp, dt_proj::Float32, idt_proj::Float32, dt_full::Float32, tiny::Float32)
+    @inbounds sp[1] = dt_proj
+    @inbounds sp[2] = idt_proj
+    @inbounds sp[3] = dt_full
+    @inbounds sp[4] = tiny
     return nothing
 end
 function solve!(p::TPoisson{T}, scale; tol=2e-3, itmx=32) where T
@@ -1709,7 +1814,7 @@ function k_resid_src!(lo, hi, ps, ps2, pm, r, x, u, V, op::Op{D}, idt, useV::Boo
             du += uhi(xf, u, I, l, i, g, per) - ulo(xf, u, I, l, i, g, per)
             useV && (@inbounds dv += V[l+g.s[i]+ci] - V[l+ci])
         end
-        v = resid_val(op, I, l, px, du, dv, useV, idt)
+        v = resid_val(op, I, l, px, du, dv, useV, rd_idt(idt))
         @inbounds r[l] = v
         s = v
         xf === nothing || xfaces!(xf, u, I, l, g, uall(u, l, g))
@@ -1733,7 +1838,7 @@ function k_resid_biot!(lo, hi, ps, ps2, pm, r, x, u, V, op::Op{D}, idt, useV::Bo
             @inbounds du += u[l+g.s[i]+ci] - u[l+ci]
             useV && (@inbounds dv += V[l+g.s[i]+ci] - V[l+ci])
         end
-        v = resid_val(op, I, l, px, du, dv, useV, idt)
+        v = resid_val(op, I, l, px, du, dv, useV, rd_idt(idt))
         @inbounds r[l] = v
         s = v
         edge = false
@@ -1941,7 +2046,11 @@ function WaterLily.mom_project!(a::TFlow{D,T}, b::TPoisson, w::Int, t; cfl=false
     dt = a.Δt[end]/T(w); g = a.grid; lv = b.levels[1]
     lo, hi = inside_lo(g), inside_hi(g)
     checkcap(b.red, nblocks(lo, hi))
-    nb = launch(k_resid_src!, lo, hi, b.red.ps, b.red.ps2, b.red.pm, lv.r, lv.x, a.u, a.V, lv.op, inv(dt), !a.Vzero, xf; cap=length(b.red.ps))
+    nb = if use_hopper() && D == 3 && a.Vzero && (xf === nothing || all(d -> hi[d] - lo[d] >= 2, 1:3))
+        launch_resid_src_hopper!(b, lo, hi, lv.r, lv.x, a.u, lv.op, inv(dt), xf)
+    else
+        launch(k_resid_src!, lo, hi, b.red.ps, b.red.ps2, b.red.pm, lv.r, lv.x, a.u, a.V, lv.op, inv(dt), !a.Vzero, xf; cap=length(b.red.ps))
+    end
     finish2!(b.red, nb, b.red.s, b.red.m, SLOT_RSUM, SLOT_R0)
     xf === nothing || BC!(a, a.u, t; jfirst=2)
     if (w == 1 ? b.streak1 : b.streak2) >= Int8(3) && D == 3 && b.usevrb && itmx >= 1
@@ -1950,7 +2059,17 @@ function WaterLily.mom_project!(a::TFlow{D,T}, b::TPoisson, w::Int, t; cfl=false
         graphed!(b, (true, false, false, true)) do
             vrb_body!(b; fix=true, exclb=false)
         end
-        if cfl
+        if use_hopper()
+            nb1 = launch(k_incr_proj_hopper!, lo, hi, b.red.ps, b.red.pm, lv.r, lv.z, lv.x, a.f, a.u,
+                         b.ϵb, b.ϵr, b.regb, b.regr, c2.x, c2.op.g, Per(lv.c), lv.op, b.gb, b.ωd, b.scd,
+                         dt, xf; cap=length(b.red.ps))
+            finish!(b.red, nb1, b.red.s, b.red.m, SLOT_R)
+            if cfl
+                copy_exit!(a, a.f, a.u)
+                BC!(a, a.f, t; jfirst = xf === nothing ? 1 : 2)
+                cfl_hopper!(lo, hi, b.red, SLOT_PROJ_CFL, a.f, g)
+            end
+        elseif cfl
             nb1 = launch(k_incr_proj_cfl_1c!, lo, hi, b.red.ps, b.red.pm, b.red.ps2, lv.r, lv.z, lv.x, a.f, a.u,
                          b.ϵb, b.ϵr, b.regb, b.regr, c2.x, c2.op.g, Per(lv.c), lv.op, b.gb, b.ωd, b.scd,
                          dt, a.bc, T(t), a.exitBC, xf; cap=length(b.red.ps))
@@ -1973,13 +2092,21 @@ function WaterLily.mom_project!(a::TFlow{D,T}, b::TPoisson, w::Int, t; cfl=false
             a.p = lv.x; b.x = lv.x; a.σ = lv.z; b.z = lv.z
             perBC!(lv.x, lv.op.g, b.per)
             cfl && (b.cfl_ready = true)
-            copy_exit!(a, a.f, a.u)
-            a.u, a.f = a.f, a.u
-            BC!(a, a.u, t; jfirst = xf === nothing ? 1 : 2)
+            if use_hopper() && cfl
+                a.u, a.f = a.f, a.u
+            else
+                copy_exit!(a, a.f, a.u)
+                a.u, a.f = a.f, a.u
+                BC!(a, a.u, t; jfirst = xf === nothing ? 1 : 2)
+            end
             return nothing
         end
         w == 1 ? (b.streak1 = Int8(0)) : (b.streak2 = Int8(0))
-        nb = launch(k_resid_src!, lo, hi, b.red.ps, b.red.ps2, b.red.pm, lv.r, lv.x, a.u, a.V, lv.op, inv(dt), !a.Vzero, nothing; cap=length(b.red.ps))
+        nb = if use_hopper() && D == 3 && a.Vzero
+            launch_resid_src_hopper!(b, lo, hi, lv.r, lv.x, a.u, lv.op, inv(dt), nothing)
+        else
+            launch(k_resid_src!, lo, hi, b.red.ps, b.red.ps2, b.red.pm, lv.r, lv.x, a.u, a.V, lv.op, inv(dt), !a.Vzero, nothing; cap=length(b.red.ps))
+        end
         finish2!(b.red, nb, b.red.s, b.red.m, SLOT_RSUM, SLOT_R0)
     end
     solve!(b, dt; tol, itmx)
@@ -1987,13 +2114,107 @@ function WaterLily.mom_project!(a::TFlow{D,T}, b::TPoisson, w::Int, t; cfl=false
     s_next = (!isempty(b.n) && b.n[end] == 1) ? min(s_cur + Int8(1), Int8(3)) : Int8(0)
     w == 1 ? (b.streak1 = s_next) : (b.streak2 = s_next)
     if cfl
-        red_launch(k_proj_cfl!, inside_lo(g), inside_hi(g), b.red, SLOT_PROJ_CFL, a.f, a.u, b.x, lv.op, dt, a.bc, T(t), a.exitBC, xf)
+        if use_hopper() && is_sm90() && D == 3
+            proj_cfl_hopper!(inside_lo(g), inside_hi(g), b.red, SLOT_PROJ_CFL, a.f, a.u, b.x, lv.op, dt, a.bc, T(t), a.exitBC, xf)
+        else
+            red_launch(k_proj_cfl!, inside_lo(g), inside_hi(g), b.red, SLOT_PROJ_CFL, a.f, a.u, b.x, lv.op, dt, a.bc, T(t), a.exitBC, xf)
+        end
         copy_exit!(a, a.f, a.u)
         a.u, a.f = a.f, a.u
     else
         launch(k_proj!, inside_lo(g), inside_hi(g), a.u, b.x, lv.op, dt, xf)
     end
     BC!(a, a.u, t; jfirst = xf === nothing ? 1 : 2)
+end
+
+function mom_halfstep_spec!(a::TFlow{3,T}, b::TPoisson, w::Int, t₀, t₁; cfl=false, tol=2e-3, itmx=32) where T
+    dt_full = a.Δt[end]; dt = dt_full / T(w); idt = inv(dt)
+    g = a.grid; lv = b.levels[1]; c2 = b.levels[2]
+    lo, hi = inside_lo(g), inside_hi(g)
+    xf = a.per[1] ? nothing : XBC(a.bc, zero(T), a.exitBC)
+    b.cfl_ready = false
+    checkcap(b.red, nblocks(lo, hi))
+    @cuda k_set_flow_params!(b.sparams, Float32(dt), Float32(idt), Float32(dt_full), Float32(2eps(T) / dt))
+    if w == 1
+        key = (:step1, objectid(a.u), objectid(a.u⁰), objectid(a.f), objectid(lv.x), objectid(lv.z), objectid(lv.r),
+               a.nband, a.nshell, a.exitBC, a.perdir, a.bc)
+        graphed_seq!(b.step_graphs, b.step_seen, key) do
+            copy_exit!(a, a.u, a.u⁰)
+            mom_update!(a, a.u, a.u⁰, zero(T), false, b.sparams)
+            xf === nothing && BC!(a, a.u, zero(T))
+            a.exitBC && exitBC!(a, a.u, a.u⁰, b.sparams, zero(T))
+            nb = launch_resid_src_hopper!(b, lo, hi, lv.r, lv.x, a.u, lv.op, b.sparams, xf)
+            finish2!(b.red, nb, b.red.s, b.red.m, SLOT_RSUM, SLOT_R0)
+            xf === nothing || BC!(a, a.u, zero(T); jfirst=2)
+            @cuda k_init_solve!(b.fixd, b.ωd, b.sparams)
+            vrb_body!(b; fix=true, exclb=false)
+            nb1 = launch(k_incr_proj_hopper!, lo, hi, b.red.ps, b.red.pm, lv.r, lv.z, lv.x, a.f, a.u,
+                         b.ϵb, b.ϵr, b.regb, b.regr, c2.x, c2.op.g, Per(lv.c), lv.op, b.gb, b.ωd, b.scd,
+                         b.sparams, xf; cap=length(b.red.ps))
+            finish!(b.red, nb1, b.red.s, b.red.m, SLOT_R)
+            perBC!(lv.z, lv.op.g, b.per)
+            copy_exit!(a, a.f, a.u)
+            BC!(a, a.f, zero(T); jfirst = xf === nothing ? 1 : 2)
+        end
+    else
+        key = (:step2, cfl, objectid(a.u), objectid(a.f), objectid(lv.x), objectid(lv.z), objectid(lv.r),
+               a.nband, a.nshell, a.exitBC, a.perdir, a.bc)
+        graphed_seq!(b.step_graphs, b.step_seen, key) do
+            mom_update!(a, a.f, a.u, zero(T), true, b.sparams)
+            copy_exit!(a, a.f, a.u)
+            xf === nothing && BC!(a, a.f, zero(T))
+            nb = launch_resid_src_hopper!(b, lo, hi, lv.r, lv.x, a.f, lv.op, b.sparams, xf)
+            finish2!(b.red, nb, b.red.s, b.red.m, SLOT_RSUM, SLOT_R0)
+            xf === nothing || BC!(a, a.f, zero(T); jfirst=2)
+            @cuda k_init_solve!(b.fixd, b.ωd, b.sparams)
+            vrb_body!(b; fix=true, exclb=false)
+            nb1 = launch(k_incr_proj_hopper!, lo, hi, b.red.ps, b.red.pm, lv.r, lv.z, lv.x, a.u, a.f,
+                         b.ϵb, b.ϵr, b.regb, b.regr, c2.x, c2.op.g, Per(lv.c), lv.op, b.gb, b.ωd, b.scd,
+                         b.sparams, xf; cap=length(b.red.ps))
+            finish!(b.red, nb1, b.red.s, b.red.m, SLOT_R)
+            perBC!(lv.z, lv.op.g, b.per)
+            copy_exit!(a, a.u, a.f)
+            BC!(a, a.u, zero(T); jfirst = xf === nothing ? 1 : 2)
+            cfl && cfl_hopper!(lo, hi, b.red, SLOT_PROJ_CFL, a.u, g)
+        end
+    end
+    fetch!(b.red)
+    r₁tol = WaterLily.l1n_tol(b.ml.levels[1], tol) / dt; r∞tol = tol / dt
+    @log ", 0, $(getmax(b.red,SLOT_R0)*dt), $(getsum(b.red,SLOT_R0)*dt)\n"
+    rnew, r∞ = getsum(b.red, SLOT_R), getmax(b.red, SLOT_R)
+    @log ", 1, $(r∞*dt), $(rnew*dt)\n"
+    if rnew < r₁tol && r∞ < r∞tol
+        push!(b.n, 1)
+        w == 1 ? (b.streak1 = Int8(3)) : (b.streak2 = Int8(3))
+        lv.x, lv.z = lv.z, lv.x
+        a.p = lv.x; b.x = lv.x; a.σ = lv.z; b.z = lv.z
+        if w == 1
+            a.u, a.f = a.f, a.u
+        else
+            cfl && (b.cfl_ready = true)
+        end
+        return nothing
+    end
+    w == 1 ? (b.streak1 = Int8(0)) : (b.streak2 = Int8(0))
+    if w != 1
+        a.u, a.f = a.f, a.u
+    end
+    nb = launch_resid_src_hopper!(b, lo, hi, lv.r, lv.x, a.u, lv.op, idt, nothing)
+    finish2!(b.red, nb, b.red.s, b.red.m, SLOT_RSUM, SLOT_R0)
+    solve!(b, dt; tol, itmx)
+    if cfl
+        if is_sm90()
+            proj_cfl_hopper!(lo, hi, b.red, SLOT_PROJ_CFL, a.f, a.u, b.x, lv.op, dt, a.bc, zero(T), a.exitBC, xf)
+        else
+            red_launch(k_proj_cfl!, lo, hi, b.red, SLOT_PROJ_CFL, a.f, a.u, b.x, lv.op, dt, a.bc, zero(T), a.exitBC, xf)
+        end
+        copy_exit!(a, a.f, a.u)
+        a.u, a.f = a.f, a.u
+    else
+        launch(k_proj!, lo, hi, a.u, b.x, lv.op, dt, xf)
+    end
+    BC!(a, a.u, zero(T); jfirst = xf === nothing ? 1 : 2)
+    return nothing
 end
 "WaterLily.CFL of the velocity projected by `mom_project!(...; cfl=true)`."
 cfl!(a::TFlow, b::TPoisson; Δt_max=10) = (b.cfl_ready || fetch!(b.red); min(Δt_max, inv(getmax(b.red, SLOT_PROJ_CFL) + 5a.ν)))

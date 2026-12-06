@@ -47,16 +47,68 @@ subset of the planes. Two planes cost 28 % more FMM time, 3 % of a step.
 
 ## Speed
 
-GPU cases of [WaterLily-Benchmarks](https://github.com/WaterLily-jl/WaterLily-Benchmarks), largest
-size per case, ms per step on one A100. Reference: WaterLily 1.11.1, or BiotSavartBCs 1.1.0 for
-`-biotsavart`. All sizes and the method: [`RESULTS.md`](RESULTS.md).
+GPU cases of [WaterLily-Benchmarks](https://github.com/WaterLily-jl/WaterLily-Benchmarks), ms per
+step. All sizes and the method: [`RESULTS.md`](RESULTS.md).
 
-The four-GPU suite below was measured at `fe0e2c6`. Subsequent changes (`3d22ba7`, `9490874`:
-split-precision V(1_RBGS, 2_RBGS) multigrid, dirty-box `measure!`/`update!`, and Biot-Savart
-fusions) add a further 14–17 % speedup across the suite; current numbers (`9490874`) are shown
-first.
+Current (`6247e0a`), largest standard size per case on GH200 120 GB and A100 80 GB SXM4. Reference: WaterLily `main` (`58ca859`) and BiotSavartBCs `1.2.0` (`TURBOLILY_BACKEND=auto`, Float32, Julia 1.13.4, CUDA.jl 6.6.0, 2026-12-06):
 
-Current (`9490874`), largest size per case on A100 80 GB PCIe:
+| case | grid | cells | GH200 ref | GH200 TurboLily | GH200 speedup | A100 SXM4 ref | A100 SXM4 TurboLily | A100 speedup |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| tgv | 256³ | 16.8M | 18.4 | 2.8 | 6.5× | 28.3 | 5.2 | 5.4× |
+| tgv-periodic | 128³ | 2.1M | 4.5 | 0.6 | 7.3× | 6.6 | 1.1 | 6.0× |
+| sphere | 512×192×192 | 18.9M | 20.3 | 3.0 | 6.7× | 31.5 | 5.4 | 5.8× |
+| sphere-biotsavart | 256×96×96 | 2.4M | 6.0 | 1.1 | 5.2× | 8.7 | 2.1 | 4.2× |
+| cylinder (moving) | 288×192×64 | 3.5M | 7.1 | 1.6 | 4.4× | 10.1 | 2.7 | 3.8× |
+| donut | 128×64×64 | 524k | 2.1 | 0.4 | 5.2× | 3.2 | 0.7 | 4.5× |
+| jelly-biotsavart (moving) | 128×128×512 | 8.4M | 18.6 | 4.6 | 4.0× | 29.0 | 7.6 | 3.8× |
+
+Over all 17 standard case sizes and upsampled larger grids (`6247e0a`, against WaterLily `main` `58ca859` / BiotSavartBCs `1.2.0`):
+
+| GPU | backend (`:auto`) | 17-case speedup | geometric mean | upsampled grids | upsampled geometric mean |
+|---|---|---:|---:|---:|---:|
+| GH200 120 GB | `:hopper` | 3.1–9.1× | 5.22× | 13 (4.2M–509.6M) | 6.13× |
+| A100 80 GB PCIe | `:hopper` | 3.2–10.0× | 5.06× | 11 (4.2M–151.0M) | 5.48× |
+| A100 80 GB SXM4 | `:hopper` | 3.1–8.1× | 4.49× | 11 (4.2M–151.0M) | 5.51× |
+| A10 (23 GB) | `:generic` | 3.2–7.4× | 4.82× | 7 (4.2M–67.1M) | 4.84× |
+
+`:auto` selects the Ampere/Hopper+ fast path (3.6) on `sm_80` and `sm_90+` (6-case `hopper` / `default` geometric mean 1.33× on GH200, 1.27× on A100 PCIe, 1.25× on A100 SXM4) and keeps `sm_86` on `:generic` (0.997×).
+
+Sphere at Re=3700 on a GH200 (`6247e0a`, developed-flow checkpoints scaled 1×–4×; memory is the Biot-Savart run):
+
+| grid | cells | WaterLily [ms] | TurboLily [ms] | speedup | BiotSavartBCs [ms] | TurboLily [ms] | speedup | memory [GiB] |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 512×192×192 | 18.9M | 20.3 | 3.0 | 6.7× | 24.4 | 3.8 | 6.4× | 2.4 |
+| 768×288×288 | 63.7M | 62.5 | 9.8 | 6.4× | 73.1 | 11.3 | 6.5× | 7.9 |
+| 1024×384×384 | 151.0M | 147.1 | 22.5 | 6.5× | 162.7 | 26.5 | 6.1× | 18.6 |
+| 1536×576×576 | 509.6M | 495.2 | 76.9 | 6.4× | — | — | — | 61.5 |
+
+Previous release (`2dad1ba`), largest size per case. Reference: the fastest released versions, WaterLily
+1.11.2, or BiotSavartBCs 1.1.0 for `-biotsavart`.
+
+| case | grid | cells | A10 reference | A10 TurboLily | A10 speedup | 2080 Ti reference | 2080 Ti TurboLily | 2080 Ti speedup |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| tgv | 256³ | 16.8M | 66.7 | 12.9 | 5.2× | 60.2 | 11.9 | 5.0× |
+| tgv-periodic | 128³ | 2.1M | 10.8 | 1.8 | 6.0× | 10.2 | 1.8 | 5.8× |
+| sphere | 512×192×192 | 18.9M | 75.8 | 14.7 | 5.1× | 68.7 | 13.4 | 5.1× |
+| sphere-biotsavart | 256×96×96 | 2.4M | 15.7 | 3.6 | 4.4× | 14.3 | 3.4 | 4.2× |
+| cylinder (moving) | 288×192×64 | 3.5M | 20.3 | 4.6 | 4.4× | 17.6 | 4.3 | 4.1× |
+| donut | 128×64×64 | 524k | 4.0 | 0.8 | 4.9× | 3.9 | 1.0 | 4.0× |
+| jelly-biotsavart (moving) | 128×128×512 | 8.4M | 64.5 | 17.2 | 3.8× | 58.5 | 17.0 | 3.4× |
+
+Over all 17 case sizes (`2dad1ba`):
+
+| GPU | speedup range | geometric mean |
+|---|---:|---:|
+| A10 | 2.9–7.4× | 4.57× |
+| RTX 2080 Ti | 2.9–6.4× | 4.13× |
+
+On 2026-11-02 the same GPUs gave 3.66× (A10) and 3.40× (2080 Ti) against WaterLily 1.11.0. Since
+then TurboLily's step time dropped by 24–30 % on the largest grids (split red/black Float16 V-cycle,
+fused projection, `quick_fast`, Biot-Savart changes). WaterLily 1.12.0 / BiotSavartBCs 1.2.0 are
+slower than 1.11.2 / 1.1.0: 11 % (A10) and 16 % (2080 Ti) on the largest grids, 0–8 % on small
+ones. Against them the geometric means are 4.84× (A10) and 4.44× (2080 Ti).
+
+Earlier, on A100 80 GB PCIe and RTX 3090 (`9490874`, against WaterLily 1.11.1 / BiotSavartBCs 1.1.0):
 
 | case | grid | cells | reference | TurboLily | speedup |
 |---|---|---|---|---|---|
@@ -67,8 +119,6 @@ Current (`9490874`), largest size per case on A100 80 GB PCIe:
 | cylinder (moving) | 288×192×64 | 3.5M | 10.3 | 3.0 | 3.4× |
 | donut | 128×64×64 | 524k | 3.0 | 0.7 | 4.1× |
 | jelly-biotsavart (moving) | 128×128×512 | 8.4M | 30.2 | 10.7 | 2.8× |
-
-Over all 17 case sizes (`9490874`):
 
 | GPU | speedup range | geometric mean |
 |---|---:|---:|
@@ -284,6 +334,11 @@ split-precision V(1_RBGS, 2_RBGS) cycle (`vrb_iter!`):
   cost WaterLily's streaming kernels a third of the bandwidth at 18.9M cells.
 - Loops over dimensions are fully unrolled; face kernels run threads in the plane; the BDIM lists
   are built with warp-aggregated atomics.
+
+**3.6 Ampere/Hopper+ fast path (sm_80, sm_90+).** Selected automatically by `TURBOLILY_BACKEND=auto` on `sm_80` and `sm_90+` (overrideable with `hopper` or `generic`), while `sm_86` and older GPUs keep `:generic`:
+- Momentum (`src/hopper/mom_hopper.jl`): `(32, 8)` z-marching shared-memory tile (`k_momc_hopper!`) keeps a 3-plane velocity ring in registers, shifts x-fluxes via warp shuffle, and handles x-boundary fluxes in-core without separate x-slab launches.
+- Multigrid & projection (`src/hopper/poisson_hopper.jl`): vectorized `Float16x2` (`k_prol_dz_sp2x_hopper!`, `k_vgs_sp2x_hopper!`) and `Float16x4` (`k_vgs_sp4x_hopper!` on `nx_half >= 128` for `sm_90+`) level-1 sweeps, x-paired coarse Float32 kernels (`k_restrict_rb_coarse_hopper!`, `k_vgs_s_hopper!`, `k_vprol_red_hopper!`, `k_vblk_coarse_hopper!`), non-deforming z-ring `k_resid_biot_zring!`, and `k_proj_cfl_hopper!` on `sm_90+`.
+- Biot-Savart & CUDA graphs (`src/hopper/biot_hopper.jl`): unified SMEM target-quad FMM (`k_interact_all_faces!` plus `k_interact_images!` for symmetry planes), 1-z-plane curl restriction (`k_curl_restrict_u_hopper!`, `k_curl_restrict_uc_hopper!`), and unified half-step CUDA graphs capturing momentum, projection, and multigrid from a device scalar parameter buffer.
 
 ### 4. Where results differ from the reference
 

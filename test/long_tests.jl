@@ -20,25 +20,35 @@ function perturb!(sim, ε)
         all(2 .<= Tuple(I)[1:end-1] .<= N .- 1) && (u[I] += ε*sin(T(LinearIndices(u)[I])))
     end
 end
-# `compare` with a third, perturbed reference run: returns (du, dp) TurboLily-vs-reference,
-# (du, dp) perturbed-vs-reference, and the mean V-cycles per solve of the reference and TurboLily
-function compare_sens(mk, nstep; remeasure=false, kw...)
-    a = mk(:ref); q = mk(:ref); b = mk(:turbo)
+# `compare` with a third, perturbed reference run. Returns (du, dp) perturbed-vs-reference and,
+# per backend, the backend, (du, dp) TurboLily-vs-reference, and the mean V-cycles per solve of
+# the reference and TurboLily.
+function compare_sens(mk, nstep; remeasure=false, backends=BACKENDS, kw...)
+    a = mk(:ref); q = mk(:ref)
+    bs = [with_backend(() -> mk(:turbo), bk) for bk in backends]
     perturb!(q, 1f-6)
     for _ in 1:nstep
-        sim_step!(a; remeasure, kw...); sim_step!(q; remeasure, kw...); sim_step!(b; remeasure, kw...)
+        sim_step!(a; remeasure, kw...); sim_step!(q; remeasure, kw...)
+        for (b, bk) in zip(bs, backends)
+            with_backend(() -> sim_step!(b; remeasure, kw...), bk)
+        end
     end
     fl = fluid(a)
     pd(x, y) = (d = (Array(x.flow.p) .- Array(y.flow.p))[fl]; maximum(abs, d .- sum(d)/length(d)))
-    mean(n) = sum(n)/length(n)
-    return (udiff(a.flow.u, b.flow.u), pd(a, b)), (udiff(a.flow.u, q.flow.u), pd(a, q)), mean(piters(a)), mean(piters(b))
+    res = map(zip(bs, backends)) do (b, bk)
+        (bk, (udiff(a.flow.u, b.flow.u), pd(a, b)), meaniters(piters(a)), meaniters(piters(b)))
+    end
+    return (udiff(a.flow.u, q.flow.u), pd(a, q)), res
 end
 function check_case(group, name, mk, nstep, rem; tolu=1e-4, tolp=5e-3)
-    (du, dp), (su, sp), na, nb = compare_sens(mk, nstep; remeasure=rem, poisson_kwargs=TIGHT)
-    @info "long $group: $name" nstep du perturbed_du=su dp perturbed_dp=sp vcycles=(na, nb)
-    @testset "$name" begin
-        @test du < max(tolu, RATIO*su)
-        @test dp < max(tolp, RATIO*sp)
+    (su, sp), res = compare_sens(mk, nstep; remeasure=rem, poisson_kwargs=TIGHT)
+    for (bk, (du, dp), na, nb) in res
+        @info "long $group: $name [$bk]" nstep du perturbed_du=su dp perturbed_dp=sp vcycles=(na, nb)
+        @testset "$name [$bk]" begin
+            @test du < max(tolu, RATIO*su)
+            @test dp < max(tolp, RATIO*sp)
+            @test nb <= ITER_RATIO*na + 1
+        end
     end
 end
 

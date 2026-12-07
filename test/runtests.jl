@@ -14,7 +14,6 @@ include("setup.jl")
         ("2D circle λ=cds", w->circle(w; λ=WaterLily.cds), 10, false, 3e-3, 3e-2),
         ("2D oscillating body", oscillating, 10, true, 3e-3, 3e-2),
         ("3D sphere", w->sphere(w), 5, false, 3e-3, 3e-2),
-        # 66³ cells: large enough for the fused Gauss-Seidel pair (non-periodic 3D levels)
         ("3D sphere 64³", w->sphere(w; n=64, m=64, R=10f0), 3, false, 3e-3, 3e-2),
         # x-y planes of 49k cells: the block shapes for planes that do not fit in L2 (`BIG_PLANE`)
         ("3D sphere, large x-y planes", w->ctor(w)((256,192,16), (1,0,0), 6f0; ν=0.02, T,
@@ -29,10 +28,19 @@ include("setup.jl")
         ("2D deforming body on wall", w->ctor(w)((64,32),(0,0),2Rd; ν=2Rd/250, T, body=pulsing(SA_F32[32,0], sd)), 8, true, 3e-3, 3e-2),
         ("2D anti-phase deforming pair", w->ctor(w)((128,64),(0,0),2Rd; ν=2Rd/250, T,
             body=pulsing(SA_F32[32,32], sd)+pulsing(SA_F32[96,32], t->√(2-sd(t)^2))), 8, true, 3e-3, 3e-2)]
-        du, dp, na, nb = compare(mk, nstep; remeasure=rem)
-        @testset "$name" begin
-            @test du < tolu
-            @test dp < tolp
+        check(name, compare(mk, nstep; remeasure=rem); tolu, tolp)
+    end
+    @testset "fused Gauss-Seidel pair in the V-cycle" begin
+        # The test grids have too few blocks per SM for `usegs2` at the default threshold, so
+        # these cases lower it. 66³ cells and more: the fine level of a non-periodic 3D box.
+        for (name, mk, nstep, rem) in [
+            ("3D sphere 64³", w->sphere(w; n=64, m=64, R=10f0), 3, false),
+            ("3D sphere 72×64×64 periodic y", w->sphere(w; n=72, m=64, R=10f0, perdir=(2,)), 3, false)]
+            res = with_gs2() do
+                @test TurboLily.usegs2(sphere(:turbo; n=64, m=64).pois.levels[1].op)
+                compare(mk, nstep; remeasure=rem)
+            end
+            check(name, res)
         end
     end
     @testset "tight tolerance discrete agreement (tol=1e-5)" begin
@@ -41,14 +49,10 @@ include("setup.jl")
             ("2D oscillating body", oscillating, 5, true),
             ("3D sphere", w->sphere(w), 3, false),
         ]
-            du, dp, _, _ = compare(mk, nstep; remeasure=rem, poisson_kwargs=(; tol=1f-5))
-            @testset "$name" begin
-                @test du < 1e-4
-                @test dp < 5e-3
-            end
+            check(name, compare(mk, nstep; remeasure=rem, poisson_kwargs=(; tol=1f-5)); tolu=1e-4, tolp=5e-3)
         end
     end
-    @testset "update uBC with setproperties" begin   # WaterLily#340
+    for_backends("update uBC with setproperties") do   # WaterLily#340
         swap!(sim, uBC) = (sim.flow = WaterLily.setproperties(sim.flow; uBC); nothing)
         sim = TurboLily.Simulation((64,64), (1,0), 16; T)
         swap!(sim, (1f0,0f0))   # compile
@@ -64,7 +68,7 @@ include("setup.jl")
         sim_step!(sim2)
         @test all(Array(sim2.flow.u)[2,2:end-1,1] .== 1.5f0)
     end
-    @testset "measure! after a jump in time" begin   # the body moves far past the measure band
+    for_backends("measure! after a jump in time") do   # the body moves far past the measure band
         mk(w) = (c = SA[24f0, 32f0]; ctor(w)((128,64), (1,0), 8; T,
             body=AutoBody((x,t)->√sum(abs2, x .- c)-8f0, (x,t)->x - SA[t, 0f0])))
         a, b = mk(:ref), mk(:turbo)
@@ -77,12 +81,11 @@ include("setup.jl")
         sim_step!(a); sim_step!(b)
         @test udiff(a.flow.u, b.flow.u) < 3e-3
     end
+    grav!(flow, t; g=0.01f0) = (WaterLily.@loop flow.f[Ii] += g*(last(Ii)==2) over Ii in CartesianIndices(flow.f); nothing)
     @testset "udf body force" begin
-        grav!(flow, t; g=0.01f0) = (WaterLily.@loop flow.f[Ii] += g*(last(Ii)==2) over Ii in CartesianIndices(flow.f); nothing)
-        du, dp, _, _ = compare(w->circle(w), 10; udf=grav!, g=0.02f0)
-        @test du < 3e-3
+        check("circle", compare(w->circle(w), 10; udf=grav!, g=0.02f0); tolp=nothing)
     end
-    @testset "udf Smagorinsky sgs!" begin
+    for_backends("udf Smagorinsky sgs!") do
         # (Cs·Δ)²|S|, written without views so that it also compiles in a GPU kernel
         function smag(I::CartesianIndex{D}; S, Cs, Δ) where D
             s = zero(eltype(S))
@@ -99,7 +102,7 @@ include("setup.jl")
         end
         @test udiff(a.flow.u, b.flow.u) < 3e-3
     end
-    @testset "udf sees WaterLily's flow state" begin
+    for_backends("udf sees WaterLily's flow state") do
         # WaterLily zeroes the interior of flow.u before the predictor udf
         interior(u) = (A = Array(u); A[ntuple(d -> 2:size(A, d)-1, ndims(A)-1)..., :])
         probe!(flow, u, t; rec) = (push!(rec, (maximum(abs, interior(flow.u)), maximum(abs, interior(u)))); nothing)
@@ -112,13 +115,12 @@ include("setup.jl")
         @test length(ra) == length(rb) == 6
         @test all(k -> isapprox(collect(ra[k]), collect(rb[k]); atol=3e-3), eachindex(ra))
         @test all(k -> ra[k][1] == rb[k][1] == 0, 1:2:6)   # predictor: zero interior
-        # a two-argument callback that reads flow.u
-        drag!(flow, t) = (flow.f .-= 0.1f0 .* flow.u; nothing)
-        du, dp, _, _ = compare(w->circle(w), 10; udf=drag!)
-        @test du < 5e-3
     end
-    @testset "poisson_kwargs go to the solver, not to udf" begin   # WaterLily#245
-        grav!(flow, t; g=0.01f0) = (WaterLily.@loop flow.f[Ii] += g*(last(Ii)==2) over Ii in CartesianIndices(flow.f); nothing)
+    @testset "udf that reads flow.u" begin   # a two-argument callback
+        drag!(flow, t) = (flow.f .-= 0.1f0 .* flow.u; nothing)
+        check("drag", compare(w->circle(w), 10; udf=drag!); tolu=5e-3, tolp=nothing)
+    end
+    for_backends("poisson_kwargs go to the solver, not to udf") do   # WaterLily#245
         b = circle(:turbo); sim_step!(b; remeasure=false)
         for kw in ((;), (; udf=grav!, g=0.02f0))
             WaterLily.mom_step!(b.flow, b.pois; poisson_kwargs=(; itmx=1), kw...)
@@ -131,9 +133,9 @@ include("setup.jl")
         sim_step!(c; remeasure=false)
         WaterLily.mom_step!(c.flow, c.pois; poisson_kwargs=(; itmx=2))
         @test all(<=(2), c.pois.n[end-1:end])
-        # through sim_step!
-        du, dp, _, _ = compare(w->circle(w), 5; udf=grav!, g=0.02f0, poisson_kwargs=(; tol=1f-4))
-        @test du < 3e-4
+    end
+    @testset "poisson_kwargs through sim_step!" begin
+        check("sim_step!", compare(w->circle(w), 5; udf=grav!, g=0.02f0, poisson_kwargs=(; tol=1f-4)); tolu=3e-4, tolp=nothing)
     end
     @testset "thin grids: reduction scratch" begin
         # the block count of a launch depends on the rounded-up extent in each direction,
@@ -143,8 +145,7 @@ include("setup.jl")
             red = TurboLily.RedBuf(TurboLily.Grid(n))
             @test length(red.ps) >= TurboLily.nblocks(ntuple(_->1, length(n)), n)
             u0(i, x) = i == length(dims) ? 1 + 0.1f0*sinpi(x[end]/16) : 0f0
-            du, dp, _, _ = compare(w->ctor(w)(dims, uBC, 8; T, ν=0.01f0, u0), 3)
-            @test du < 3e-3
+            check("$dims", compare(w->ctor(w)(dims, uBC, 8; T, ν=0.01f0, u0), 3); tolp=nothing)
         end
     end
     @testset "odd periodic multigrid levels" begin
@@ -153,9 +154,7 @@ include("setup.jl")
         for (dims, perdir) in (((48,48), (1,2)), ((63,64), (1,)))
             mk(w) = (c = SA[dims[1]/2f0, dims[2]/2f0];
                 ctor(w)(dims, (1,0), 8; T, ν=0.05f0, perdir, body=AutoBody((x,t)->√sum(abs2, x .- c)-6f0)))
-            du, dp, na, nb = compare(mk, 5)
-            @test du < 2e-3
-            @test dp < 1e-2
+            check("$dims perdir=$perdir", compare(mk, 5); tolu=2e-3, tolp=1e-2)
         end
     end
 end
@@ -164,7 +163,7 @@ end
     # The solver tracks the residual incrementally; check the final x against r = z - A x
     # computed by WaterLily on the same arrays.
     for (dims, perdir) in (((128,64), ()), ((48,48), (1,2)), ((63,64), (1,)), ((32,32,32), (3,)), ((64,64,64), ()))
-        @testset "$dims perdir=$perdir" begin
+        for_backends("$dims perdir=$perdir") do
             D = length(dims)
             c = SVector{D,T}(ntuple(d -> dims[d]/2f0, D))
             sim = TurboLily.Simulation(dims, ntuple(i -> Int(i == 1), D), 8; T, perdir,
@@ -198,13 +197,9 @@ end
                                 body=pulsing(SA_F32[24,24,24], sd)), true),
                             ("2D deforming half circle, symmetry plane", w->bctor(w)((64,32),(0,0),2Rd; ν=2Rd/250, T,
                                 symmetry=(-2,), body=pulsing(SA_F32[32,0], sd)), true)]
-        du, dp, na, nb = compare(mk, 5; remeasure=rem)
-        @testset "$name" begin
-            @test du < 3e-3
-            @test dp < 1e-2
-        end
+        check(name, compare(mk, 5; remeasure=rem); tolp=1e-2)
     end
-    @testset "tight tolerance Biot-Savart divergence (tol=1e-5)" begin
+    for_backends("tight tolerance Biot-Savart divergence (tol=1e-5)") do
         b = bsphere(:turbo)
         sim_step!(b; remeasure=false, poisson_kwargs=(; tol=1f-5))
         @test b.pois.n[end] < 32
@@ -222,7 +217,7 @@ end
         @test_throws ArgumentError TurboLily.BiotSimulation((64,32),(1,0),8f0; T, exitBC=true)
         @test_throws ArgumentError TurboLily.BiotSimulation((32,32,32),(1,0,0),8f0; T, perdir=(3,))
     end
-    @testset "potential flow around a circle" begin   # BiotSavartBCs test
+    for_backends("potential flow around a circle") do   # BiotSavartBCs test
         sim = TurboLily.BiotSimulation((512,512), (1,0), 256; T,
             body=AutoBody((x,t)->√sum(abs2,x .- 256)-128), ν=256/1e4)
         sim_step!(sim; remeasure=false)
@@ -230,6 +225,42 @@ end
         @test abs(maximum(u[:,:,1]) - 2) < 0.02
         @test abs(maximum(u[:,:,2]) - 1) < 0.02
         @test abs(minimum(u[1,:,1]) - 0.75) < 0.02
+    end
+end
+
+@testset "Repeated runs agree" begin   # bit for bit, except Biot-Savart
+    # A race between threads usually shows as results that change from run to run, often by
+    # less than the comparison tolerances above.
+    rerun(mk, nstep, rem) = with_gs2() do
+        s = mk(:turbo)
+        for _ in 1:nstep
+            sim_step!(s; remeasure=rem)
+        end
+        Array(s.flow.u), Array(s.flow.p)
+    end
+    for (name, mk, nstep, rem) in [
+        ("2D circle", circle, 5, false),
+        ("2D odd periodic", w->ctor(w)((63,64), (1,0), 8; T, ν=0.05f0, perdir=(1,),
+            body=AutoBody((x,t)->√sum(abs2, x .- SA[32f0,32f0])-6f0)), 5, false),
+        ("3D sphere periodic z + exitBC", w->sphere(w; perdir=(3,), exitBC=true), 5, false),
+        ("3D sphere 64³, fused Gauss-Seidel pair", w->sphere(w; n=64, m=64, R=10f0), 3, false),
+        ("3D Taylor-Green vortex", tgv, 5, false)]
+        for_backends(name) do
+            (u1, p1), (u2, p2) = rerun(mk, nstep, rem), rerun(mk, nstep, rem)
+            @test u1 == u2
+            @test p1 == p2
+        end
+    end
+    # The Biot-Savart boundary update adds to the residual of a cell next to several target
+    # faces by atomics, in a different order each run. In 3D two runs differ by ~1e-6 after one
+    # step and by up to 5e-5 in u after five (A10, 2080 Ti, both backends); pressure next to
+    # the body differs more (see `fluid`). Only a larger difference fails.
+    for (name, mk, rem) in [("2D Biot circle", bcircle, false), ("3D Biot sphere", bsphere, false),
+                            ("3D Biot moving sphere", bmoving, true)]
+        for_backends(name) do
+            (u1, _), (u2, _) = rerun(mk, 5, rem), rerun(mk, 5, rem)
+            @test udiff(u1, u2) < 3e-4
+        end
     end
 end
 
@@ -277,10 +308,7 @@ end
             c = SA[24f0, 30f0, 28f0]
             sim = TurboLily.Simulation(dims, (1, 0, 0), 8; T, perdir, body = AutoBody((x, t) -> √sum(abs2, x .- c) - 10f0))
             lv = sim.pois.levels[1]; op = lv.op
-            thr = TurboLily.GS2_MIN_BLOCKS_PER_SM[]
-            TurboLily.GS2_MIN_BLOCKS_PER_SM[] = 0   # these grids have too few blocks per SM for the default
-            @test TurboLily.usegs2(op)
-            TurboLily.GS2_MIN_BLOCKS_PER_SM[] = thr
+            @test with_gs2(() -> TurboLily.usegs2(op))   # too few blocks per SM for the default
             r = zeros(T, size(lv.r))
             interior = CartesianIndices(map(n -> 2:(n - 1), size(r)))
             for I in interior
@@ -353,7 +381,7 @@ end
 
 @testset "Biot body-box updates after body motion" begin
     for D in (2, 3)
-        @testset "$(D)D" begin
+        for_backends("$(D)D") do
             dims = ntuple(d -> d == 1 ? 64 : 32, D)
             c = SVector{D, T}(ntuple(_ -> 8.0f0, D))
             direction = SVector{D, T}(ntuple(d -> T(d == 1), D))

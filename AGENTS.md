@@ -5,9 +5,9 @@ CUDA-only, Float32 rewrite of the WaterLily time step and the BiotSavartBCs proj
 ## Layout
 
 - `src/`: `flow.jl` (momentum step), `poisson.jl` (multigrid), `biot.jl` (Biot-Savart FMM), `measure.jl`, `util.jl` (reductions, index helpers).
-- `test/runtests.jl`: steps every case side by side with WaterLily / BiotSavartBCs on CPU and requires agreement to the solver tolerance. Needs a GPU. Helpers and case constructors are in `test/setup.jl`.
+- `test/runtests.jl`: steps every case side by side with WaterLily / BiotSavartBCs on CPU and requires agreement to the solver tolerance, on both backends (`:generic` and `:tiled`, forced on any GPU; `TURBOLILY_TEST_BACKENDS=generic` limits it). Also checks that repeated runs give the same bits (Biot-Savart cases: to a tolerance, its boundary update uses float atomics). Needs a GPU. Helpers and case constructors are in `test/setup.jl`.
 - `test/long_tests.jl` (optional, `Pkg.test(test_args=["long"])` or `julia --project test/long_tests.jl`): every comparison case at `tol=1e-5` over more steps; velocity within max(1e-4, 4× a 1e-6-perturbed WaterLily run). Run it after solver changes.
-- `test/waterlily_tests.jl`: WaterLily's simulation-level tests (analytic checks) on `TurboLily.Simulation`.
+- `test/waterlily_suite.jl`: WaterLily's simulation-level tests (analytic checks) on `TurboLily.Simulation`.
 - `.github/workflows/CI.yml`: dependency resolution only; hosted runners have no GPU.
 - `examples/`: usage examples.
 - `RESULTS.md`: benchmark tables and their method.

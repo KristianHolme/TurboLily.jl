@@ -218,7 +218,24 @@ end
             p = sim.pois.levels[1]; WaterLily.residual!(p)
             @test maximum(abs,p.r .* (p.iD .== 0)) == 0 && abs(sum(p.r)) < 1f-6sum(abs,p.r)
         else
-            @test_broken false   # TurboLily: no `pois.levels[1].r/.iD` and `residual!` (the solver's layout differs)
+            # TurboLily: the same correction runs in `k_fix_r!` (r -= Σr/nsd on the solved rows, r = 0 on
+            # the others), and there is no WaterLily-layout r/z to recompute after a step (x and z are
+            # swapped buffers, the source is formed from u in the projection kernel). Check what the
+            # correction uses, after every step while the solved set grows and shrinks again (32 steps):
+            # the rows it treats as solved (regular flag or iD ≠ 0, `getiD`) against WaterLily's iD ≠ 0,
+            # and the solved-row count `nsd`, which `update!` adjusts by the change in each dirty box.
+            tl = Simulation((64,32),(0,0),2R;ν=2R/250,T=Float32,mem=f,body=circle(SA_F32[32,0],s))
+            ref = Simulation((64,32),(0,0),2R;ν=2R/250,T=Float32,mem=Array,body=circle(SA_F32[32,0],s))
+            solved(op) = (Array(op.reg) .& 0x01 .!= 0) .| (Array(op.iD) .!= 0)
+            same_rows = same_count = true
+            for _ in 1:32
+                sim_step!(tl); sim_step!(ref)
+                m = solved(tl.pois.levels[1].op)
+                same_rows &= m == (ref.pois.levels[1].iD .!= 0)
+                same_count &= Array(tl.pois.nsd)[1] == count(m)
+            end
+            @test same_rows
+            @test same_count
         end
         u,μ₀ = Array(sim.flow.u),Array(sim.flow.μ₀)
         fluid(i) = μ₀[i,2,1]==μ₀[i+1,2,1]==μ₀[i,3,2]==1

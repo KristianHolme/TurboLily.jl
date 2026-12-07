@@ -396,7 +396,7 @@ julia --project test/long_tests.jl
 
 In the vendored WaterLily suite (`test/waterlily/`, changes commented in place), Float64 tests run
 in Float32, `mem=Array` references are WaterLily itself, `test_alloc.jl` is skipped (SIMD backend),
-and 4 tests are marked broken (3 ForwardDiff, 1 on `pois.levels[1].r`).
+and the 3 ForwardDiff tests on `CuArray` are marked broken (TurboLily is Float32 only). The deforming-body residual check on `pois.levels[1]` becomes a check of the solved-row count and `iD` mask that TurboLily's residual correction uses.
 
 ## License
 

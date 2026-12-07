@@ -104,12 +104,12 @@ kernel_threads(k, ::Val{D}, ext) where D = threads_for(Val(D))
 # Number of SMs of the current device (cached per device).
 const NSM = Dict{Int,Int}()
 nsm() = get!(() -> CUDA.attribute(CUDA.device(), CUDA.DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT), NSM, CUDA.deviceid(CUDA.device()))
-const HOPPER_BACKEND = Ref{Symbol}(:auto)   # :auto | :hopper | :generic
-const IS_HOPPER = Dict{Int,Bool}()
-is_hopper_gpu() = get!(() -> (c = CUDA.capability(CUDA.device()); c >= v"9.0" || c == v"8.0"), IS_HOPPER, CUDA.deviceid(CUDA.device()))
+const TILED_BACKEND = Ref{Symbol}(:auto)   # :auto | :tiled | :generic
+const IS_TILED = Dict{Int,Bool}()
+is_tiled_gpu() = get!(() -> (c = CUDA.capability(CUDA.device()); c >= v"9.0" || c == v"8.0"), IS_TILED, CUDA.deviceid(CUDA.device()))
 const IS_SM90 = Dict{Int,Bool}()
 is_sm90() = get!(() -> CUDA.capability(CUDA.device()) >= v"9.0", IS_SM90, CUDA.deviceid(CUDA.device()))
-use_hopper() = HOPPER_BACKEND[] === :hopper || (HOPPER_BACKEND[] === :auto && is_hopper_gpu())
+use_tiled() = TILED_BACKEND[] === :tiled || (TILED_BACKEND[] === :auto && is_tiled_gpu())
 # From this many cells in an x-y plane, the halo planes of a stencil kernel no longer stay in a
 # 6 MB L2 between neighbouring blocks (see AGENTS.md); smaller boxes keep the default shape.
 const BIG_PLANE = 40_000

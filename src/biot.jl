@@ -43,7 +43,7 @@ mutable struct TBiotPoisson{T,S,V,D,P<:TPoisson,W,G,K} <: AbstractPoisson{T,S,V}
     sparams :: CuVector{Float32}      # device scalar parameters [dt, idt, U1, U2, U3, ...]
     uv1 :: CuVector{Float32}          # level-1 target velocity scratch for 1-cycle update
     curl_slabs :: Any                 # CurlSlabs{K,D} for single-launch boundary vorticity
-    fplan :: Any                      # Hopper unified face-FMM plan (3D) or nothing
+    fplan :: Any                      # Tiled unified face-FMM plan (3D) or nothing
     streak1 :: Int8
     streak2 :: Int8
     cfl_ready :: Bool
@@ -378,11 +378,11 @@ layer_width(::Val{2}) = 10
 function fill_ω!(b::TBiotPoisson{T,S,V,D}, ω1, u) where {T,S,V,D}
     g = b.g
     launch_curl_slabs!(b.curl_slabs, ω1, u, g[1])
-    if use_hopper() && D == 3
+    if use_tiled() && D == 3
         if u isa UC
-            launch(k_curl_restrict_uc_hopper!, inside_lo(g[2]), inside_hi(g[2]), b.ω[1], g[2], u.u, u.p, u.op, Float32(u.dt), nothing)
+            launch(k_curl_restrict_uc_tiled!, inside_lo(g[2]), inside_hi(g[2]), b.ω[1], g[2], u.u, u.p, u.op, Float32(u.dt), nothing)
         else
-            launch(k_curl_restrict_u_hopper!, inside_lo(g[2]), inside_hi(g[2]), b.ω[1], g[2], u, g[1], nothing)
+            launch(k_curl_restrict_u_tiled!, inside_lo(g[2]), inside_hi(g[2]), b.ω[1], g[2], u, g[1], nothing)
         end
     else
         launch(k_curl_restrict!, inside_lo(g[2]), inside_hi(g[2]), b.ω[1], g[2], u, g[1], nothing)
@@ -611,8 +611,8 @@ see the body box are summed (BiotSavartBCs.fmmBC! with `idx`); the others keep t
 """
 graphed_biot!(f::F, graphs, seen, key) where F = graphed_seq!(f, graphs, seen, key)
 function fmm!(b::TBiotPoisson{T,S,V,D}, ω1; update=false, graph::Bool=true) where {T,S,V,D}
-    if use_hopper()
-        return fmm_hopper!(b, ω1; update, graph)
+    if use_tiled()
+        return fmm_tiled!(b, ω1; update, graph)
     end
     ωs = (ω1, b.ω...)
     nl = length(ωs)
@@ -735,8 +735,8 @@ function body_ω!(b::TBiotPoisson{T,S,V,D}, ω1, u, p, dt; full=false, skip_reg=
     lo, hi = clip(b.boxes[2]..., inside_lo(g[2]), inside_hi(g[2]))
     if all(d-> lo[d] <= hi[d], 1:D)
         ir = skip_reg ? b.irreg2 : nothing
-        if use_hopper() && D == 3
-            launch(k_curl_restrict_uc_hopper!, lo, hi, b.ω[1], g[2], u, p, b.levels[1].op, dt isa AbstractArray ? dt : Float32(dt), ir)
+        if use_tiled() && D == 3
+            launch(k_curl_restrict_uc_tiled!, lo, hi, b.ω[1], g[2], u, p, b.levels[1].op, dt isa AbstractArray ? dt : Float32(dt), ir)
         else
             launch(k_curl_restrict!, lo, hi, b.ω[1], g[2], U, g[1], ir)
         end
@@ -824,7 +824,7 @@ function WaterLily.mom_project!(a::TFlow{D,T}, b::TBiotPoisson, w::Int, t; cfl=f
     r₁tol = WaterLily.l1n_tol(b.pois.ml.levels[1], tol)/dt; r∞tol = tol/dt
     lo, hi = inside_lo(g), inside_hi(g)
     checkcap(red, nblocks(lo, hi))
-    if use_hopper() && D == 3
+    if use_tiled() && D == 3
         @cuda k_set_biot_params!(b.sparams, b.pois.scd, b.pois.ωd, Float32(dt), Float32(idt),
                                  Float32(U[1]), Float32(U[2]), Float32(U[3]), -1f0)
         run_pre(graphed) = begin
@@ -833,9 +833,9 @@ function WaterLily.mom_project!(a::TFlow{D,T}, b::TBiotPoisson, w::Int, t; cfl=f
             fmm!(b, a.f; graph=graphed)
             launch1(k_biotbc!, nt, tar1, b.tadj, a.u, a.f, top.r, b.sparams, g, false)
             nb = if a.Vzero
-                launch_z8(k_resid_biot_zring_hopper!, lo, hi, red.ps, red.ps2, red.pm, top.r, a.p, a.u, a.V, op, b.sparams, Val(false); cap=length(red.ps))
+                launch_z8(k_resid_biot_zring_tiled!, lo, hi, red.ps, red.ps2, red.pm, top.r, a.p, a.u, a.V, op, b.sparams, Val(false); cap=length(red.ps))
             elseif op.Lreg == 1f0 && op.Dreg == -6f0
-                launch_z4(k_resid_biot_hopper!, lo, hi, red.ps, red.ps2, red.pm, top.r, a.p, a.u, a.V, op, b.sparams, Val(true); cap=length(red.ps))
+                launch_z4(k_resid_biot_tiled!, lo, hi, red.ps, red.ps2, red.pm, top.r, a.p, a.u, a.V, op, b.sparams, Val(true); cap=length(red.ps))
             else
                 launch(k_resid_biot!, lo, hi, red.ps, red.ps2, red.pm, top.r, a.p, a.u, a.V, op, b.sparams, true; cap=length(red.ps))
             end
@@ -869,7 +869,7 @@ function WaterLily.mom_project!(a::TFlow{D,T}, b::TBiotPoisson, w::Int, t; cfl=f
     r∞ = max(getmax(red, SLOT_BIOT_R0), getmax(red, SLOT_B_AFTER))
     nᵖ, nᵇ = 0, 0
     @log ", $nᵖ, $(r∞*dt), $(r₁*dt), $nᵇ\n"
-    if use_hopper() && D == 3 && b.pois.usevrb && itmx >= 1 &&
+    if use_tiled() && D == 3 && b.pois.usevrb && itmx >= 1 &&
        (w == 1 ? b.streak1 : b.streak2) >= Int8(3) && b.nnear[1] == 0 && !body_touches_layer(b)
         converged, nᵖ, nᵇ, r₁, r∞ = biot_1c_spec!(a, b, w, t, dt, idt, U, r₁tol, r∞tol, r∞, cfl)
         if converged
@@ -888,7 +888,7 @@ function WaterLily.mom_project!(a::TFlow{D,T}, b::TBiotPoisson, w::Int, t; cfl=f
         end
         r₁mg, r∞in = getsum(red, SLOT_R), getmax(red, SLOT_R)   # max over cells away from the boundary
         # Biot-Savart update of the boundary velocity with the current p
-        if use_hopper() && D == 3
+        if use_tiled() && D == 3
             body_ω!(b, a.f, a.u, a.p, b.sparams; skip_reg=true)
             okey = (:outer_biot, objectid(a.u), objectid(a.f), objectid(top.r),
                     Tuple(nbucket(x) for x in b.nnear))
@@ -918,15 +918,15 @@ function WaterLily.mom_project!(a::TFlow{D,T}, b::TBiotPoisson, w::Int, t; cfl=f
         @log ", $nᵖ, $(r∞*dt), $(r₁*dt), $nᵇ\n"
         (r₁ < r₁tol && r∞ < r∞tol) && break
     end
-    if use_hopper() && D == 3 && b.pois.usevrb
+    if use_tiled() && D == 3 && b.pois.usevrb
         s_cur = w == 1 ? b.streak1 : b.streak2
         s_next = (nᵖ == 1) ? min(s_cur + Int8(1), Int8(3)) : Int8(0)
         w == 1 ? (b.streak1 = s_next) : (b.streak2 = s_next)
     end
     push!(b.n, nᵖ)
     if cfl
-        if use_hopper() && is_sm90() && D == 3
-            proj_cfl_hopper!(inside_lo(g), inside_hi(g), red, SLOT_PROJ_CFL, a.f, a.u, a.p, op, dt, nothing, T(t), false, nothing)
+        if use_tiled() && is_sm90() && D == 3
+            proj_cfl_tiled!(inside_lo(g), inside_hi(g), red, SLOT_PROJ_CFL, a.f, a.u, a.p, op, dt, nothing, T(t), false, nothing)
         else
             red_launch(k_proj_cfl!, inside_lo(g), inside_hi(g), red, SLOT_PROJ_CFL, a.f, a.u, a.p, op, dt, nothing, T(t), false, nothing)
         end

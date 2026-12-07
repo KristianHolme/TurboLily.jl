@@ -1,4 +1,4 @@
-# Hopper+ (sm_80/sm_90+) register->SMEM+shuffle momentum core (`k_momc_hopper!`, 32×8 blocks):
+# Tiled (sm_80, sm_90+) register->SMEM+shuffle momentum core (`k_momc_tiled!`, 32×8 blocks):
 # holds z-window velocities in registers for interior cells while writing `sh_u`, loads only perimeter
 # halos in a single pass, writes `y` fluxes to `sh_fy`, shifts `x` fluxes and `u3_p1` by warp shuffle
 # (with 2-slot `sh_u3p1` for `y`), and writes `out` directly.
@@ -32,7 +32,7 @@ end
 end
 
 # Full-x, interior-y/z (`2:n1-1`, `3:n2-2`, `3:n3-2`) momentum core: 31×7 cells/plane in (32,8,1) blocks.
-function k_momc_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, zc::Int32, out, uin, u0, g::AGrid{3},
+function k_momc_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, zc::Int32, out, uin, u0, g::AGrid{3},
                         dt, ν::T, λ::F, per, acc::A, t::T, ::Val{corr}, ::Val{same_u}, ::Val{SH_U3}) where {T,F,A,corr,same_u,SH_U3}
     sh_u = CuStaticSharedArray(Float32, (36, 11, 3))
     sh_fy = CuStaticSharedArray(Float32, (32, 8, 3, 2))
@@ -200,14 +200,14 @@ function k_momc_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, zc::Int32, out
     return nothing
 end
 
-function launch_mom_hopper!(a::TFlow{3,T}, out, uin, t, corr, λ, dt=a.Δt[end]) where T
+function launch_mom_tiled!(a::TFlow{3,T}, out, uin, t, corr, λ, dt=a.Δt[end]) where T
     clo, chi = a.mom_clo, a.mom_chi
     ext = chi .- clo .+ 1
     if all(ext .> 0)
         bx = cld(ext[1], 31); by = cld(ext[2], 7)
         zc = Int32(16)
         bl = (bx, by, cld(ext[3], Int(zc)))
-        @cuda threads=(32, 8, 1) blocks=bl k_momc_hopper!(
+        @cuda threads=(32, 8, 1) blocks=bl k_momc_tiled!(
             Int32.(clo), Int32.(chi), zc, out, uin, a.u⁰, a.sgrid, dt, a.ν, λ, a.per, a.acc, T(t),
             Val(corr), Val(uin === a.u⁰), Val(!is_sm90()))
         launch1(k_momslabs!, a.slab_nt, a.slab_lo, a.slab_ext, a.slab_start,

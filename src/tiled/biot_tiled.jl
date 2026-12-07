@@ -1,4 +1,4 @@
-# Ampere/Hopper+ (sm_80, sm_90+) Biot-Savart fast path:
+# Tiled (sm_80, sm_90+) Biot-Savart fast path:
 # - Precomputed translation-invariant kernel tables + unified SMEM target-quad FMM (`k_interact_all_faces!`)
 # - Speculative 1-cycle fused update+projection (`k_incr_proj_biot!`)
 
@@ -289,12 +289,12 @@ function k_interact_images!(n, tar, idx, own, ω, g::Grid{3}, top::Bool, P::Int3
     return nothing
 end
 
-function fmm_hopper!(b::TBiotPoisson{T,S,V,D}, ω1; update=false, graph::Bool=true) where {T,S,V,D}
+function fmm_tiled!(b::TBiotPoisson{T,S,V,D}, ω1; update=false, graph::Bool=true) where {T,S,V,D}
     ωs = (ω1, b.ω...)
     nl = length(ωs)
     fplan = b.fplan
     lanes = max(32768, 1024 * nsm())
-    key = (:hopper, objectid(ω1), update, update ? Tuple(nbucket(x) for x in b.nnear) : ())
+    key = (:tiled, objectid(ω1), update, update ? Tuple(nbucket(x) for x in b.nnear) : ())
     run_fmm() = begin
         if !update && fplan !== nothing
             @cuda threads=(16, 8) blocks=fplan.total_blocks k_interact_all_faces!(
@@ -346,7 +346,7 @@ function body_touches_layer(b::TBiotPoisson{T,S,V,D}) where {T,S,V,D}
 end
 
 # Low-register curl_restrict for stored velocity CuArray (1-z-plane with interior fast path).
-function k_curl_restrict_u_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ω2, g2::Grid{3}, u, g::Grid{3}, irreg2)
+function k_curl_restrict_u_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ω2, g2::Grid{3}, u, g::Grid{3}, irreg2)
     I2, ok = cellidx(lo, hi); ok || return
     l2 = lin(g2, I2)
     irreg2 !== nothing && @inbounds(irreg2[l2]) == UInt8(0) && return nothing
@@ -414,7 +414,7 @@ end
 end
 
 # Low-register curl_restrict for unprojected UC(u, p, op, dt): interior fast path via axis_dsum2 (`0 B` local), boundary fallback via 8-cell loop.
-function k_curl_restrict_uc_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ω2, g2::Grid{3},
+function k_curl_restrict_uc_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ω2, g2::Grid{3},
                                      u, p, op::Op{3}, dt, irreg2)
     I2, ok = cellidx(lo, hi); ok || return
     l2 = lin(g2, I2)
@@ -465,7 +465,7 @@ function body_ω_proj!(b::TBiotPoisson{T,S,V,3}, u_proj; skip_reg=true) where {T
     lo, hi = clip(b.boxes[2]..., inside_lo(g[2]), inside_hi(g[2]))
     if all(d -> lo[d] <= hi[d], 1:3)
         ir = skip_reg ? b.irreg2 : nothing
-        launch(k_curl_restrict_u_hopper!, lo, hi, b.ω[1], g[2], u_proj, g[1], ir)
+        launch(k_curl_restrict_u_tiled!, lo, hi, b.ω[1], g[2], u_proj, g[1], ir)
     end
     for l in 3:length(g)
         lo, hi = clip(b.boxes[l]..., inside_lo(g[l]), inside_hi(g[l]))
@@ -645,7 +645,7 @@ function biot_1c_spec!(a::TFlow{3,T}, b::TBiotPoisson, w::Int, t, dt::T, idt::T,
         launch1(k_fixresid2_both!, nt, tar1, b.tadj, a.u, a.f, lv.r, red.s, Int32(SLOT_FLUX), 1f0, b.sparams, g)
         list_norms!(b, b.B, lv.r, SLOT_B_AFTER)
         pflowBC!(a.f, g)
-        cfl && cfl_hopper!(lo, hi, red, SLOT_PROJ_CFL, a.f, g)
+        cfl && cfl_tiled!(lo, hi, red, SLOT_PROJ_CFL, a.f, g)
     end
     fetch!(red)
 
@@ -666,14 +666,14 @@ function biot_1c_spec!(a::TFlow{3,T}, b::TBiotPoisson, w::Int, t, dt::T, idt::T,
     end
     w == 1 ? (b.streak1 = Int8(0)) : (b.streak2 = Int8(0))
     if a.Vzero || (lv.op.Lreg == 1f0 && lv.op.Dreg == -6f0)
-        launch_z4(k_resid_biot_hopper!, lo, hi, red.ps, red.ps2, red.pm, lv.r, lv.x, a.u, a.V, lv.op, idt, Val(!a.Vzero); cap=length(red.ps))
+        launch_z4(k_resid_biot_tiled!, lo, hi, red.ps, red.ps2, red.pm, lv.r, lv.x, a.u, a.V, lv.op, idt, Val(!a.Vzero); cap=length(red.ps))
     else
         launch(k_resid_biot!, lo, hi, red.ps, red.ps2, red.pm, lv.r, lv.x, a.u, a.V, lv.op, idt, true; cap=length(red.ps))
     end
     return false, 1, 1, r₁, r∞
 end
 
-for k in (:k_curl_restrict_u_hopper!, :k_curl_restrict_uc_hopper!, :k_incr_proj_biot!)
+for k in (:k_curl_restrict_u_tiled!, :k_curl_restrict_uc_tiled!, :k_incr_proj_biot!)
     @eval kernel_threads(::typeof($k), ::Val{3}, ext) = ext[1]*ext[2] >= BIG_PLANE ? (32, 8, 1) : threads_for(Val(3))
     @eval shrinkable(::typeof($k)) = true
 end

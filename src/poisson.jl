@@ -1429,12 +1429,12 @@ function vrb_coarse!(p::TPoisson, l::Int, lb::Int)
             (gf.n[1] - 2 == 2 * (gc.n[1] - 2)) &&
             (gf.n[2] - 2 == 2 * (gc.n[2] - 2)) &&
             (gf.n[3] - 2 == 2 * (gc.n[3] - 2))
-    if use_hopper() && full3
-        launch(k_restrict_rb_coarse_hopper!, inside_lo(gc), inside_hi(gc), coarse.r, coarse.x, gc, fine.ϵ, fine.op)
+    if use_tiled() && full3
+        launch(k_restrict_rb_coarse_tiled!, inside_lo(gc), inside_hi(gc), coarse.r, coarse.x, gc, fine.ϵ, fine.op)
     else
         launch(k_restrict_rb!, inside_lo(gc), inside_hi(gc), coarse.r, coarse.x, gc, fine.ϵ, fine.op, cp, p.scd)
     end
-    vgs_k = (use_hopper() && D == 3) ? k_vgs_s_hopper! : k_vgs_s!
+    vgs_k = (use_tiled() && D == 3) ? k_vgs_s_tiled! : k_vgs_s!
     if l + 1 == lb
         bottom!(p, lb; swap=false)
     elseif l + 1 < length(p.levels)
@@ -1452,15 +1452,15 @@ function vrb_coarse!(p::TPoisson, l::Int, lb::Int)
         gs2!(fine.z, fine.ϵ, fine.r, fine.op, 2)
         gs2!(fine.ϵ, fine.x, fine.r, fine.op, 2)
     else
-        if use_hopper() && D == 3
-            launch(k_vprol_red_hopper!, lo, hi, fine.z, fine.ϵ, coarse.x, gc, cp, fine.r, fine.op)
+        if use_tiled() && D == 3
+            launch(k_vprol_red_tiled!, lo, hi, fine.z, fine.ϵ, coarse.x, gc, cp, fine.r, fine.op)
         else
             launch(k_vprol_red!, inside_lo(gf), inside_hi(gf), fine.z, fine.ϵ, coarse.x, gc, cp, fine.r, fine.op)
         end
         launch(vgs_k, lo, hi, fine.z, fine.r, fine.op, Int32(1))
         launch(vgs_k, lo, hi, fine.z, fine.r, fine.op, Int32(2))
-        if use_hopper() && D == 3
-            launch(k_vblk_coarse_hopper!, lo, hi, fine.x, fine.z, fine.r, fine.op)
+        if use_tiled() && D == 3
+            launch(k_vblk_coarse_tiled!, lo, hi, fine.x, fine.z, fine.r, fine.op)
         else
             launch(k_vblk_coarse!, inside_lo(gf), inside_hi(gf), fine.x, fine.z, fine.r, fine.op)
         end
@@ -1482,8 +1482,8 @@ function vrb_body!(p::TPoisson; fix::Bool=false, exclb::Bool=false)
     end
     slo, shi = split_range(g1, gb)
     launch(k_pre_rb16_sp!, slo, shi, p.ϵb, top.r, p.regb, top.op, gb, p.scd)
-    if use_hopper() && length(g1.n) == 3
-        launch_restrict_rb_sp_hopper!(p, p.ϵb)
+    if use_tiled() && length(g1.n) == 3
+        launch_restrict_rb_sp_tiled!(p, p.ϵb)
     else
         launch(k_restrict_rb_sp!, inside_lo(g2), inside_hi(g2), c2.r, c2.x, g2, p.ϵb, p.regr, top.op, gb, cp, p.scd)
     end
@@ -1494,17 +1494,17 @@ function vrb_body!(p::TPoisson; fix::Bool=false, exclb::Bool=false)
     else
         clo, chi = gs_range_x(g2)
         launch(k_pre_rb32!, clo, chi, c2.x, c2.r, c2.op)
-        vgs_k = (use_hopper() && length(g1.n) == 3) ? k_vgs_s_hopper! : k_vgs_s!
+        vgs_k = (use_tiled() && length(g1.n) == 3) ? k_vgs_s_tiled! : k_vgs_s!
         for k0 in (Int32(2), Int32(1), Int32(2), Int32(1))
             launch(vgs_k, clo, chi, c2.x, c2.r, c2.op, k0)
         end
     end
-    if use_hopper() && length(g1.n) == 3
-        launch_prol_dz_sp_hopper!(p.ϵb, p.ϵr, p.rb, p.rr, p.regb, p.regr, c2.x, g2, cp, top.r, top.op, gb, p.scd)
-        launch_vgs_sp_hopper!(p.ϵb, p.ϵr, p.rb, p.regb, top.op, gb, Int32(1))
-        launch_vgs_sp_hopper!(p.ϵr, p.ϵb, p.rr, p.regr, top.op, gb, Int32(2))
-        launch_vgs_sp_hopper!(p.ϵb, p.ϵr, p.rb, p.regb, top.op, gb, Int32(1))
-        !exclb && launch_vgs_sp_hopper!(p.ϵr, p.ϵb, p.rr, p.regr, top.op, gb, Int32(2))
+    if use_tiled() && length(g1.n) == 3
+        launch_prol_dz_sp_tiled!(p.ϵb, p.ϵr, p.rb, p.rr, p.regb, p.regr, c2.x, g2, cp, top.r, top.op, gb, p.scd)
+        launch_vgs_sp_tiled!(p.ϵb, p.ϵr, p.rb, p.regb, top.op, gb, Int32(1))
+        launch_vgs_sp_tiled!(p.ϵr, p.ϵb, p.rr, p.regr, top.op, gb, Int32(2))
+        launch_vgs_sp_tiled!(p.ϵb, p.ϵr, p.rb, p.regb, top.op, gb, Int32(1))
+        !exclb && launch_vgs_sp_tiled!(p.ϵr, p.ϵb, p.rr, p.regr, top.op, gb, Int32(2))
     else
         launch(k_prol_dz_sp!, slo, shi, p.ϵb, p.ϵr, p.rb, p.rr, p.regb, p.regr, c2.x, g2, cp, top.r, top.op, gb, p.scd)
         launch(k_vgs_sp!, slo, shi, p.ϵb, p.ϵr, p.rb, p.regb, top.op, gb, Int32(1))
@@ -2046,8 +2046,8 @@ function WaterLily.mom_project!(a::TFlow{D,T}, b::TPoisson, w::Int, t; cfl=false
     dt = a.Δt[end]/T(w); g = a.grid; lv = b.levels[1]
     lo, hi = inside_lo(g), inside_hi(g)
     checkcap(b.red, nblocks(lo, hi))
-    nb = if use_hopper() && D == 3 && a.Vzero && (xf === nothing || all(d -> hi[d] - lo[d] >= 2, 1:3))
-        launch_resid_src_hopper!(b, lo, hi, lv.r, lv.x, a.u, lv.op, inv(dt), xf)
+    nb = if use_tiled() && D == 3 && a.Vzero && (xf === nothing || all(d -> hi[d] - lo[d] >= 2, 1:3))
+        launch_resid_src_tiled!(b, lo, hi, lv.r, lv.x, a.u, lv.op, inv(dt), xf)
     else
         launch(k_resid_src!, lo, hi, b.red.ps, b.red.ps2, b.red.pm, lv.r, lv.x, a.u, a.V, lv.op, inv(dt), !a.Vzero, xf; cap=length(b.red.ps))
     end
@@ -2059,15 +2059,15 @@ function WaterLily.mom_project!(a::TFlow{D,T}, b::TPoisson, w::Int, t; cfl=false
         graphed!(b, (true, false, false, true)) do
             vrb_body!(b; fix=true, exclb=false)
         end
-        if use_hopper()
-            nb1 = launch(k_incr_proj_hopper!, lo, hi, b.red.ps, b.red.pm, lv.r, lv.z, lv.x, a.f, a.u,
+        if use_tiled()
+            nb1 = launch(k_incr_proj_tiled!, lo, hi, b.red.ps, b.red.pm, lv.r, lv.z, lv.x, a.f, a.u,
                          b.ϵb, b.ϵr, b.regb, b.regr, c2.x, c2.op.g, Per(lv.c), lv.op, b.gb, b.ωd, b.scd,
                          dt, xf; cap=length(b.red.ps))
             finish!(b.red, nb1, b.red.s, b.red.m, SLOT_R)
             if cfl
                 copy_exit!(a, a.f, a.u)
                 BC!(a, a.f, t; jfirst = xf === nothing ? 1 : 2)
-                cfl_hopper!(lo, hi, b.red, SLOT_PROJ_CFL, a.f, g)
+                cfl_tiled!(lo, hi, b.red, SLOT_PROJ_CFL, a.f, g)
             end
         elseif cfl
             nb1 = launch(k_incr_proj_cfl_1c!, lo, hi, b.red.ps, b.red.pm, b.red.ps2, lv.r, lv.z, lv.x, a.f, a.u,
@@ -2092,7 +2092,7 @@ function WaterLily.mom_project!(a::TFlow{D,T}, b::TPoisson, w::Int, t; cfl=false
             a.p = lv.x; b.x = lv.x; a.σ = lv.z; b.z = lv.z
             perBC!(lv.x, lv.op.g, b.per)
             cfl && (b.cfl_ready = true)
-            if use_hopper() && cfl
+            if use_tiled() && cfl
                 a.u, a.f = a.f, a.u
             else
                 copy_exit!(a, a.f, a.u)
@@ -2102,8 +2102,8 @@ function WaterLily.mom_project!(a::TFlow{D,T}, b::TPoisson, w::Int, t; cfl=false
             return nothing
         end
         w == 1 ? (b.streak1 = Int8(0)) : (b.streak2 = Int8(0))
-        nb = if use_hopper() && D == 3 && a.Vzero
-            launch_resid_src_hopper!(b, lo, hi, lv.r, lv.x, a.u, lv.op, inv(dt), nothing)
+        nb = if use_tiled() && D == 3 && a.Vzero
+            launch_resid_src_tiled!(b, lo, hi, lv.r, lv.x, a.u, lv.op, inv(dt), nothing)
         else
             launch(k_resid_src!, lo, hi, b.red.ps, b.red.ps2, b.red.pm, lv.r, lv.x, a.u, a.V, lv.op, inv(dt), !a.Vzero, nothing; cap=length(b.red.ps))
         end
@@ -2114,8 +2114,8 @@ function WaterLily.mom_project!(a::TFlow{D,T}, b::TPoisson, w::Int, t; cfl=false
     s_next = (!isempty(b.n) && b.n[end] == 1) ? min(s_cur + Int8(1), Int8(3)) : Int8(0)
     w == 1 ? (b.streak1 = s_next) : (b.streak2 = s_next)
     if cfl
-        if use_hopper() && is_sm90() && D == 3
-            proj_cfl_hopper!(inside_lo(g), inside_hi(g), b.red, SLOT_PROJ_CFL, a.f, a.u, b.x, lv.op, dt, a.bc, T(t), a.exitBC, xf)
+        if use_tiled() && is_sm90() && D == 3
+            proj_cfl_tiled!(inside_lo(g), inside_hi(g), b.red, SLOT_PROJ_CFL, a.f, a.u, b.x, lv.op, dt, a.bc, T(t), a.exitBC, xf)
         else
             red_launch(k_proj_cfl!, inside_lo(g), inside_hi(g), b.red, SLOT_PROJ_CFL, a.f, a.u, b.x, lv.op, dt, a.bc, T(t), a.exitBC, xf)
         end
@@ -2143,12 +2143,12 @@ function mom_halfstep_spec!(a::TFlow{3,T}, b::TPoisson, w::Int, t₀, t₁; cfl=
             mom_update!(a, a.u, a.u⁰, zero(T), false, b.sparams)
             xf === nothing && BC!(a, a.u, zero(T))
             a.exitBC && exitBC!(a, a.u, a.u⁰, b.sparams, zero(T))
-            nb = launch_resid_src_hopper!(b, lo, hi, lv.r, lv.x, a.u, lv.op, b.sparams, xf)
+            nb = launch_resid_src_tiled!(b, lo, hi, lv.r, lv.x, a.u, lv.op, b.sparams, xf)
             finish2!(b.red, nb, b.red.s, b.red.m, SLOT_RSUM, SLOT_R0)
             xf === nothing || BC!(a, a.u, zero(T); jfirst=2)
             @cuda k_init_solve!(b.fixd, b.ωd, b.sparams)
             vrb_body!(b; fix=true, exclb=false)
-            nb1 = launch(k_incr_proj_hopper!, lo, hi, b.red.ps, b.red.pm, lv.r, lv.z, lv.x, a.f, a.u,
+            nb1 = launch(k_incr_proj_tiled!, lo, hi, b.red.ps, b.red.pm, lv.r, lv.z, lv.x, a.f, a.u,
                          b.ϵb, b.ϵr, b.regb, b.regr, c2.x, c2.op.g, Per(lv.c), lv.op, b.gb, b.ωd, b.scd,
                          b.sparams, xf; cap=length(b.red.ps))
             finish!(b.red, nb1, b.red.s, b.red.m, SLOT_R)
@@ -2163,19 +2163,19 @@ function mom_halfstep_spec!(a::TFlow{3,T}, b::TPoisson, w::Int, t₀, t₁; cfl=
             mom_update!(a, a.f, a.u, zero(T), true, b.sparams)
             copy_exit!(a, a.f, a.u)
             xf === nothing && BC!(a, a.f, zero(T))
-            nb = launch_resid_src_hopper!(b, lo, hi, lv.r, lv.x, a.f, lv.op, b.sparams, xf)
+            nb = launch_resid_src_tiled!(b, lo, hi, lv.r, lv.x, a.f, lv.op, b.sparams, xf)
             finish2!(b.red, nb, b.red.s, b.red.m, SLOT_RSUM, SLOT_R0)
             xf === nothing || BC!(a, a.f, zero(T); jfirst=2)
             @cuda k_init_solve!(b.fixd, b.ωd, b.sparams)
             vrb_body!(b; fix=true, exclb=false)
-            nb1 = launch(k_incr_proj_hopper!, lo, hi, b.red.ps, b.red.pm, lv.r, lv.z, lv.x, a.u, a.f,
+            nb1 = launch(k_incr_proj_tiled!, lo, hi, b.red.ps, b.red.pm, lv.r, lv.z, lv.x, a.u, a.f,
                          b.ϵb, b.ϵr, b.regb, b.regr, c2.x, c2.op.g, Per(lv.c), lv.op, b.gb, b.ωd, b.scd,
                          b.sparams, xf; cap=length(b.red.ps))
             finish!(b.red, nb1, b.red.s, b.red.m, SLOT_R)
             perBC!(lv.z, lv.op.g, b.per)
             copy_exit!(a, a.u, a.f)
             BC!(a, a.u, zero(T); jfirst = xf === nothing ? 1 : 2)
-            cfl && cfl_hopper!(lo, hi, b.red, SLOT_PROJ_CFL, a.u, g)
+            cfl && cfl_tiled!(lo, hi, b.red, SLOT_PROJ_CFL, a.u, g)
         end
     end
     fetch!(b.red)
@@ -2199,12 +2199,12 @@ function mom_halfstep_spec!(a::TFlow{3,T}, b::TPoisson, w::Int, t₀, t₁; cfl=
     if w != 1
         a.u, a.f = a.f, a.u
     end
-    nb = launch_resid_src_hopper!(b, lo, hi, lv.r, lv.x, a.u, lv.op, idt, nothing)
+    nb = launch_resid_src_tiled!(b, lo, hi, lv.r, lv.x, a.u, lv.op, idt, nothing)
     finish2!(b.red, nb, b.red.s, b.red.m, SLOT_RSUM, SLOT_R0)
     solve!(b, dt; tol, itmx)
     if cfl
         if is_sm90()
-            proj_cfl_hopper!(lo, hi, b.red, SLOT_PROJ_CFL, a.f, a.u, b.x, lv.op, dt, a.bc, zero(T), a.exitBC, xf)
+            proj_cfl_tiled!(lo, hi, b.red, SLOT_PROJ_CFL, a.f, a.u, b.x, lv.op, dt, a.bc, zero(T), a.exitBC, xf)
         else
             red_launch(k_proj_cfl!, lo, hi, b.red, SLOT_PROJ_CFL, a.f, a.u, b.x, lv.op, dt, a.bc, zero(T), a.exitBC, xf)
         end

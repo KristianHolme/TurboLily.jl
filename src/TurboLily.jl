@@ -15,11 +15,11 @@ include("flow.jl")
 include("poisson.jl")
 include("measure.jl")
 include("biot.jl")
-include("hopper/hopper.jl")
+include("tiled/tiled.jl")
 
 function __init__()
     b = get(ENV, "TURBOLILY_BACKEND", "")
-    isempty(b) || (HOPPER_BACKEND[] = Symbol(b))
+    isempty(b) || (TILED_BACKEND[] = Symbol(b))
 end
 
 function Simulation end

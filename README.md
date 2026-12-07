@@ -66,12 +66,12 @@ Over all 17 standard case sizes and upsampled larger grids (`6247e0a`, against W
 
 | GPU | backend (`:auto`) | 17-case speedup | geometric mean | upsampled grids | upsampled geometric mean |
 |---|---|---:|---:|---:|---:|
-| GH200 120 GB | `:hopper` | 3.1–9.1× | 5.22× | 13 (4.2M–509.6M) | 6.13× |
-| A100 80 GB PCIe | `:hopper` | 3.2–10.0× | 5.06× | 11 (4.2M–151.0M) | 5.48× |
-| A100 80 GB SXM4 | `:hopper` | 3.1–8.1× | 4.49× | 11 (4.2M–151.0M) | 5.51× |
+| GH200 120 GB | `:tiled` | 3.1–9.1× | 5.22× | 13 (4.2M–509.6M) | 6.13× |
+| A100 80 GB PCIe | `:tiled` | 3.2–10.0× | 5.06× | 11 (4.2M–151.0M) | 5.48× |
+| A100 80 GB SXM4 | `:tiled` | 3.1–8.1× | 4.49× | 11 (4.2M–151.0M) | 5.51× |
 | A10 (23 GB) | `:generic` | 3.2–7.4× | 4.82× | 7 (4.2M–67.1M) | 4.84× |
 
-`:auto` selects the Ampere/Hopper+ fast path (3.6) on `sm_80` and `sm_90+` (6-case `hopper` / `default` geometric mean 1.33× on GH200, 1.27× on A100 PCIe, 1.25× on A100 SXM4) and keeps `sm_86` on `:generic` (0.997×).
+`:auto` selects the tiled backend (3.6) on `sm_80` and `sm_90+` (6-case `tiled` / `default` geometric mean 1.33× on GH200, 1.27× on A100 PCIe, 1.25× on A100 SXM4) and keeps `sm_86` on `:generic` (0.997×).
 
 Sphere at Re=3700 on a GH200 (`6247e0a`, developed-flow checkpoints scaled 1×–4×; memory is the Biot-Savart run):
 
@@ -335,10 +335,10 @@ split-precision V(1_RBGS, 2_RBGS) cycle (`vrb_iter!`):
 - Loops over dimensions are fully unrolled; face kernels run threads in the plane; the BDIM lists
   are built with warp-aggregated atomics.
 
-**3.6 Ampere/Hopper+ fast path (sm_80, sm_90+).** Selected automatically by `TURBOLILY_BACKEND=auto` on `sm_80` and `sm_90+` (overrideable with `hopper` or `generic`), while `sm_86` and older GPUs keep `:generic`:
-- Momentum (`src/hopper/mom_hopper.jl`): `(32, 8)` z-marching shared-memory tile (`k_momc_hopper!`) keeps a 3-plane velocity ring in registers, shifts x-fluxes via warp shuffle, and handles x-boundary fluxes in-core without separate x-slab launches.
-- Multigrid & projection (`src/hopper/poisson_hopper.jl`): vectorized `Float16x2` (`k_prol_dz_sp2x_hopper!`, `k_vgs_sp2x_hopper!`) and `Float16x4` (`k_vgs_sp4x_hopper!` on `nx_half >= 128` for `sm_90+`) level-1 sweeps, x-paired coarse Float32 kernels (`k_restrict_rb_coarse_hopper!`, `k_vgs_s_hopper!`, `k_vprol_red_hopper!`, `k_vblk_coarse_hopper!`), non-deforming z-ring `k_resid_biot_zring!`, and `k_proj_cfl_hopper!` on `sm_90+`.
-- Biot-Savart & CUDA graphs (`src/hopper/biot_hopper.jl`): unified SMEM target-quad FMM (`k_interact_all_faces!` plus `k_interact_images!` for symmetry planes), 1-z-plane curl restriction (`k_curl_restrict_u_hopper!`, `k_curl_restrict_uc_hopper!`), and unified half-step CUDA graphs capturing momentum, projection, and multigrid from a device scalar parameter buffer.
+**3.6 Tiled backend (`sm_80`, `sm_90+`).** Selected automatically by `TURBOLILY_BACKEND=auto` on `sm_80` and `sm_90+` (overrideable with `tiled` or `generic`), while `sm_86` and older GPUs keep `:generic`:
+- Momentum (`src/tiled/mom_tiled.jl`): `(32, 8)` z-marching shared-memory tile (`k_momc_tiled!`) keeps a 3-plane velocity ring in registers, shifts x-fluxes via warp shuffle, and handles x-boundary fluxes in-core without separate x-slab launches.
+- Multigrid & projection (`src/tiled/poisson_tiled.jl`): vectorized `Float16x2` (`k_prol_dz_sp2x_tiled!`, `k_vgs_sp2x_tiled!`) and `Float16x4` (`k_vgs_sp4x_tiled!` on `nx_half >= 128` for `sm_90+`) level-1 sweeps, x-paired coarse Float32 kernels (`k_restrict_rb_coarse_tiled!`, `k_vgs_s_tiled!`, `k_vprol_red_tiled!`, `k_vblk_coarse_tiled!`), non-deforming z-ring `k_resid_biot_zring_tiled!`, and `k_proj_cfl_tiled!` on `sm_90+`.
+- Biot-Savart & CUDA graphs (`src/tiled/biot_tiled.jl`): unified SMEM target-quad FMM (`k_interact_all_faces!` plus `k_interact_images!` for symmetry planes), 1-z-plane curl restriction (`k_curl_restrict_u_tiled!`, `k_curl_restrict_uc_tiled!`), and unified half-step CUDA graphs capturing momentum, projection, and multigrid from a device scalar parameter buffer.
 
 ### 4. Where results differ from the reference
 

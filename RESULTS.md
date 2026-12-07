@@ -10,13 +10,13 @@ back to back on the same GPU; upsampled cases scale checkpoints (`scale = 2`–`
 `TurboLily.BiotSimulation` does not support periodic directions, so `cylinder-biotsavart` has
 reference times only.
 
-Over all 17 standard case sizes, upsampled larger grids, and 6-case `hopper` / `default` backend A/B:
+Over all 17 standard case sizes, upsampled larger grids, and 6-case `tiled` / `default` backend A/B:
 
-| GPU | backend (`:auto`) | 17-case speedup range | 17-case geometric mean | upsampled grids | upsampled speedup range | upsampled geometric mean | `hopper` / `default` (6 cases) |
+| GPU | backend (`:auto`) | 17-case speedup range | 17-case geometric mean | upsampled grids | upsampled speedup range | upsampled geometric mean | `tiled` / `default` (6 cases) |
 |---|---|---:|---:|---:|---:|---:|---:|
-| GH200 120 GB | `:hopper` | 3.1–9.1× | 5.22× | 13 (4.2M–509.6M) | 5.1–6.9× | 6.13× | 1.327× |
-| A100 80 GB PCIe | `:hopper` | 3.2–10.0× | 5.06× | 11 (4.2M–151.0M) | 4.5–6.2× | 5.48× | 1.272× |
-| A100 80 GB SXM4 | `:hopper` | 3.1–8.1× | 4.49× | 11 (4.2M–151.0M) | 4.5–6.3× | 5.51× | 1.252× |
+| GH200 120 GB | `:tiled` | 3.1–9.1× | 5.22× | 13 (4.2M–509.6M) | 5.1–6.9× | 6.13× | 1.327× |
+| A100 80 GB PCIe | `:tiled` | 3.2–10.0× | 5.06× | 11 (4.2M–151.0M) | 4.5–6.2× | 5.48× | 1.272× |
+| A100 80 GB SXM4 | `:tiled` | 3.1–8.1× | 4.49× | 11 (4.2M–151.0M) | 4.5–6.3× | 5.51× | 1.252× |
 | A10 23 GB | `:generic` | 3.2–7.4× | 4.82× | 7 (4.2M–67.1M) | 4.4–5.3× | 4.84× | 0.997× |
 
 ### GH200 120 GB (`6247e0a`, standard)
@@ -177,9 +177,9 @@ Over all 17 standard case sizes, upsampled larger grids, and 6-case `hopper` / `
 | sphere-biotsavart-3:4 | 3 | 63.7M | 321.05 | 70.03 | 4.6× | 5.04 | 1.10 | 7.9 |
 | jelly-biotsavart:8 | 2 | 67.1M | 404.36 | 91.84 | 4.4× | 6.03 | 1.37 | 8.3 |
 
-### Backend A/B (`hopper` vs `default`, ms per step)
+### Backend A/B (`tiled` vs `default`, ms per step)
 
-| case | cells | GH200 def | GH200 hop | GH200 ratio | A100 PCIe def | A100 PCIe hop | PCIe ratio | A100 SXM4 def | A100 SXM4 hop | SXM4 ratio | A10 def | A10 hop | A10 ratio |
+| case | cells | GH200 def | GH200 tiled | GH200 ratio | A100 PCIe def | A100 PCIe tiled | PCIe ratio | A100 SXM4 def | A100 SXM4 tiled | SXM4 ratio | A10 def | A10 tiled | A10 ratio |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | sphere:4 | 2.4M | 0.86 | 0.72 | 1.19× | 1.38 | 1.19 | 1.16× | 1.61 | 1.37 | 1.18× | 2.03 | 2.08 | 0.98× |
 | sphere:5 | 18.9M | 4.21 | 3.01 | 1.40× | 7.41 | 5.59 | 1.33× | 7.29 | 5.43 | 1.34× | 14.29 | 15.11 | 0.95× |

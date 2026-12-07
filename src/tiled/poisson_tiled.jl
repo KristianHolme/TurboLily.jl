@@ -1,4 +1,4 @@
-# Ampere/Hopper+ (sm_80, sm_90+) multigrid, residual, projection, and CFL kernels.
+# Tiled (sm_80, sm_90+) multigrid, residual, projection, and CFL kernels.
 
 @inline function split_pre_bf(arr, op::Op{3}, gb::Grid{3}, I::NTuple{3,Int32}, iv, q, c_val=0f0)
     g = op.g; n1 = g.n[1]; nx_half = gb.n[1]
@@ -39,7 +39,7 @@ function launch_z8(k::K, lo::NTuple{3,<:Integer}, hi::NTuple{3,<:Integer}, args.
 end
 
 # Vectorized Float16x2 (32-bit LDG/STG + warp-shared cx, c[1] == true, n1-2 == 2*gb.n[1]) level-1 prolongation.
-function k_prol_dz_sp2x_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32},
+function k_prol_dz_sp2x_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32},
                                 ϵb2, ϵb, ϵr2, rb2, rr2, regb2, regr2,
                                 cx, gc::Grid{3}, c::Per, r, op::Op{3}, gb::Grid{3}, scd)
     t = tid3()
@@ -202,24 +202,24 @@ function k_prol_dz_sp2x_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32},
     return nothing
 end
 
-@inline function launch_prol_dz_sp_hopper!(ϵb, ϵr, rb, rr, regb, regr, cx, gc::Grid{3}, c::Per, r, op::Op{3}, gb::Grid{3}, scd)
+@inline function launch_prol_dz_sp_tiled!(ϵb, ϵr, rb, rr, regb, regr, cx, gc::Grid{3}, c::Per, r, op::Op{3}, gb::Grid{3}, scd)
     slo, shi = split_range(op.g, gb)
     if c[1] && iseven(gb.n[1]) && (Int(op.g.n[1]) - 2 == 2 * Int(gb.n[1]))
         shi2 = (shi[1] >> 1, shi[2], shi[3])
-        launch(k_prol_dz_sp2x_hopper!, slo, shi2,
+        launch(k_prol_dz_sp2x_tiled!, slo, shi2,
                reinterpret(NTuple{2,Float16}, ϵb), ϵb,
                reinterpret(NTuple{2,Float16}, ϵr),
                reinterpret(NTuple{2,Float16}, rb), reinterpret(NTuple{2,Float16}, rr),
                reinterpret(NTuple{2,UInt8}, regb), reinterpret(NTuple{2,UInt8}, regr),
                cx, gc, c, r, op, gb, scd)
     else
-        launch(k_prol_dz_sp_hopper!, slo, shi, ϵb, ϵr, rb, rr, regb, regr, cx, gc, c, r, op, gb, scd)
+        launch(k_prol_dz_sp_tiled!, slo, shi, ϵb, ϵr, rb, rr, regb, regr, cx, gc, c, r, op, gb, scd)
     end
     return nothing
 end
 
 # Single-wave upfront-load level-1 prolongation + first red GS sweep (deduplicates `cx` per pair when `c[1]`).
-function k_prol_dz_sp_hopper!(lo, hi, ϵb, ϵr, rb, rr, regb, regr, cx, gc::Grid{3}, c::Per,
+function k_prol_dz_sp_tiled!(lo, hi, ϵb, ϵr, rb, rr, regb, regr, cx, gc::Grid{3}, c::Per,
                                r, op::Op{3}, gb::Grid{3}, scd)
     Iv, ok = cellidx(lo, hi); ok || return
     sc = @inbounds scd[1]; isc = @inbounds scd[2]
@@ -275,7 +275,7 @@ function k_prol_dz_sp_hopper!(lo, hi, ϵb, ϵr, rb, rr, regb, regr, cx, gc::Grid
 end
 
 # Single-wave upfront-load RBGS half sweep on split Float16 buffers.
-function k_vgs_sp_hopper!(lo, hi, outc, inc, rc, regc, op::Op{3}, gb::Grid{3}, k0::Int32)
+function k_vgs_sp_tiled!(lo, hi, outc, inc, rc, regc, op::Op{3}, gb::Grid{3}, k0::Int32)
     Iv, ok = cellidx(lo, hi); ok || return
     g = op.g; iv = Iv[1]
     q = (Iv[2] + Iv[3] + k0 - i32) & i32
@@ -293,7 +293,7 @@ function k_vgs_sp_hopper!(lo, hi, outc, inc, rc, regc, op::Op{3}, gb::Grid{3}, k
 end
 
 # Vectorized Float16x2 (32-bit LDG/STG) RBGS half sweep on split buffers (`iseven(gb.n[1]) && n1-2 == 2*gb.n[1]`).
-function k_vgs_sp2x_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, outc2, inc2, inc, rc2, regc2, op::Op{3}, gb::Grid{3}, k0::Int32)
+function k_vgs_sp2x_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, outc2, inc2, inc, rc2, regc2, op::Op{3}, gb::Grid{3}, k0::Int32)
     t = tid3()
     iv2 = lo[1] + t[1] - i32; j = lo[2] + t[2] - i32; k = lo[3] + t[3] - i32
     (j <= hi[2]) & (k <= hi[3]) || return nothing
@@ -391,7 +391,7 @@ function k_vgs_sp2x_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, outc2, inc
 end
 
 # Vectorized Float16x4 (64-bit LDG/STG + warp-shuffle) RBGS half sweep on split buffers (`gb.n[1] & 3 == 0`).
-function k_vgs_sp4x_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, outc4, inc4, inc, rc4, regc4, op::Op{3}, gb::Grid{3}, k0::Int32)
+function k_vgs_sp4x_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, outc4, inc4, inc, rc4, regc4, op::Op{3}, gb::Grid{3}, k0::Int32)
     t = tid3()
     iv4 = lo[1] + t[1] - i32; j = lo[2] + t[2] - i32; k = lo[3] + t[3] - i32
     (j <= hi[2]) & (k <= hi[3]) || return nothing
@@ -496,28 +496,28 @@ function k_vgs_sp4x_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, outc4, inc
     return nothing
 end
 
-@inline function launch_vgs_sp_hopper!(outc, inc, rc, regc, op::Op{3}, gb::Grid{3}, k0::Int32)
+@inline function launch_vgs_sp_tiled!(outc, inc, rc, regc, op::Op{3}, gb::Grid{3}, k0::Int32)
     slo, shi = split_range(op.g, gb)
     if gb.n[1] >= 128 && (gb.n[1] & 3 == 0) && (Int(op.g.n[1]) - 2 == 2 * Int(gb.n[1])) && (op.per[1] || is_sm90())
         shi4 = (shi[1] >> 2, shi[2], shi[3])
-        launch(k_vgs_sp4x_hopper!, slo, shi4,
+        launch(k_vgs_sp4x_tiled!, slo, shi4,
                reinterpret(NTuple{4,Float16}, outc), reinterpret(NTuple{4,Float16}, inc),
                inc, reinterpret(NTuple{4,Float16}, rc), reinterpret(NTuple{4,UInt8}, regc),
                op, gb, k0)
     elseif iseven(gb.n[1]) && (Int(op.g.n[1]) - 2 == 2 * Int(gb.n[1]))
         shi2 = (shi[1] >> 1, shi[2], shi[3])
-        launch(k_vgs_sp2x_hopper!, slo, shi2,
+        launch(k_vgs_sp2x_tiled!, slo, shi2,
                reinterpret(NTuple{2,Float16}, outc), reinterpret(NTuple{2,Float16}, inc),
                inc, reinterpret(NTuple{2,Float16}, rc), reinterpret(NTuple{2,UInt8}, regc),
                op, gb, k0)
     else
-        launch(k_vgs_sp_hopper!, slo, shi, outc, inc, rc, regc, op, gb, k0)
+        launch(k_vgs_sp_tiled!, slo, shi, outc, inc, rc, regc, op, gb, k0)
     end
     return nothing
 end
 
 # 16-load shared-internal-black coarse restriction (branch-free neighbour loads).
-function k_restrict_rb_sp_hopper!(lo, hi, rc, cx, gc::Grid{3}, ϵb, regr, op::Op{3}, gb::Grid{3}, scd)
+function k_restrict_rb_sp_tiled!(lo, hi, rc, cx, gc::Grid{3}, ϵb, regr, op::Op{3}, gb::Grid{3}, scd)
     Ic, ok = cellidx(lo, hi); ok || return
     isc = @inbounds scd[2]
     gf = op.g; per = op.per; nx_half = gb.n[1]; n2, n3 = gf.n[2], gf.n[3]
@@ -586,7 +586,7 @@ function k_restrict_rb_sp_hopper!(lo, hi, rc, cx, gc::Grid{3}, ϵb, regr, op::Op
     return nothing
 end
 
-function launch_restrict_rb_sp_hopper!(p::TPoisson{T,S,V,D}, ϵb) where {T,S,V,D}
+function launch_restrict_rb_sp_tiled!(p::TPoisson{T,S,V,D}, ϵb) where {T,S,V,D}
     top, c2 = p.levels[1], p.levels[2]
     g1, g2 = top.op.g, c2.op.g
     full3 = D == 3 && all(top.c) &&
@@ -594,7 +594,7 @@ function launch_restrict_rb_sp_hopper!(p::TPoisson{T,S,V,D}, ϵb) where {T,S,V,D
             (g1.n[2] - 2 == 2 * (g2.n[2] - 2)) &&
             (g1.n[3] - 2 == 2 * (g2.n[3] - 2))
     if full3
-        launch(k_restrict_rb_sp_hopper!, inside_lo(g2), inside_hi(g2),
+        launch(k_restrict_rb_sp_tiled!, inside_lo(g2), inside_hi(g2),
                c2.r, c2.x, g2, ϵb, p.regr, top.op, p.gb, p.scd)
     else
         launch(k_restrict_rb_sp!, inside_lo(g2), inside_hi(g2),
@@ -603,8 +603,8 @@ function launch_restrict_rb_sp_hopper!(p::TPoisson{T,S,V,D}, ϵb) where {T,S,V,D
     return nothing
 end
 
-# Level-1 outer update + projection on Hopper (branch-free split_pre_bf).
-function k_incr_proj_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ps, pm, r, xout, xin, uout, uin,
+# Level-1 outer update + projection on tiled path (branch-free split_pre_bf).
+function k_incr_proj_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ps, pm, r, xout, xin, uout, uin,
                              ϵb, ϵr, regb, regr, cx, gc::Grid{3}, c::Per, op::Op{3}, gb::Grid{3},
                              ωd, scd, dt, xf)
     I, ok = cellidx(lo, hi)
@@ -666,7 +666,7 @@ function k_incr_proj_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ps, pm, r
 end
 
 # Standalone CFL reduction (4 z-planes per thread) over a velocity field whose boundary faces are populated.
-function k_cfl_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ps, pm, u, g::Grid{3})
+function k_cfl_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ps, pm, u, g::Grid{3})
     i = lo[1] + (blockIdx().x - i32) * blockDim().x + threadIdx().x - i32
     j = lo[2] + (blockIdx().y - i32) * blockDim().y + threadIdx().y - i32
     k0 = lo[3] + (blockIdx().z - i32) * Int32(4)
@@ -694,14 +694,14 @@ function k_cfl_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ps, pm, u, g::G
     return nothing
 end
 
-function cfl_hopper!(lo, hi, red::RedBuf, slot::Int, u, g::Grid{3})
-    nb = launch_z4(k_cfl_hopper!, lo, hi, red.ps, red.pm, u, g; cap=length(red.ps))
+function cfl_tiled!(lo, hi, red::RedBuf, slot::Int, u, g::Grid{3})
+    nb = launch_z4(k_cfl_tiled!, lo, hi, red.ps, red.pm, u, g; cap=length(red.ps))
     nb > 0 && finish!(red, nb, red.s, red.m, slot)
     return nothing
 end
 
-# Z-ring + x-warp-shuffle projection + CFL (4 z-planes per thread, Hopper sm_90+ fast path).
-function k_proj_cfl_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ps, pm,
+# Z-ring + x-warp-shuffle projection + CFL (4 z-planes per thread, sm_90+ fast path).
+function k_proj_cfl_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ps, pm,
                             unew, uold, x, op::Op{3}, dt::T, bc::B, t::T, exit::Bool, xf) where {T,B}
     tx = threadIdx().x; ty = threadIdx().y
     i = lo[1] + (blockIdx().x - i32) * blockDim().x + tx - i32
@@ -815,18 +815,18 @@ function k_proj_cfl_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ps, pm,
     return nothing
 end
 
-function proj_cfl_hopper!(lo, hi, red::RedBuf, slot::Int, unew, uold, x, op::Op{3}, dt, bc, t, exit, xf)
+function proj_cfl_tiled!(lo, hi, red::RedBuf, slot::Int, unew, uold, x, op::Op{3}, dt, bc, t, exit, xf)
     ext = hi .- lo .+ 1
     any(ext .<= 0) && return nothing
     nb = cld(ext[1], 32) * cld(ext[2], 8) * cld(ext[3], 4)
     checkcap(red, nb)
-    launch_z4(k_proj_cfl_hopper!, lo, hi, red.ps, red.pm, unew, uold, x, op, dt, bc, t, exit, xf; cap=length(red.ps))
+    launch_z4(k_proj_cfl_tiled!, lo, hi, red.ps, red.pm, unew, uold, x, op, dt, bc, t, exit, xf; cap=length(red.ps))
     finish!(red, nb, red.s, red.m, slot)
     return nothing
 end
 
 # Pure-interior single-wave residual kernel with Vzero (4 z-planes per thread).
-function k_resid_src_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ps, ps2, pm, r, x, u,
+function k_resid_src_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ps, ps2, pm, r, x, u,
                               op::Op{3}, idt)
     i = lo[1] + (blockIdx().x - i32) * blockDim().x + threadIdx().x - i32
     j = lo[2] + (blockIdx().y - i32) * blockDim().y + threadIdx().y - i32
@@ -861,7 +861,7 @@ function k_resid_src_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ps, ps2, 
 end
 
 # 6-face compact `strip`-per-thread boundary-shell residual kernel for non-periodic x (`xf !== nothing`).
-function k_resid_src_shell_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, off::Int32, strip::Int32,
+function k_resid_src_shell_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, off::Int32, strip::Int32,
                                     bx1::Int32, n1::Int32, bx2::Int32, n2::Int32, bx3::Int32, n3::Int32,
                                     ps, ps2, pm, r, x, u, op::Op{3}, idt, xf)
     bid = blockIdx().x - i32
@@ -941,16 +941,16 @@ function k_resid_src_shell_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, off
     return nothing
 end
 
-function launch_resid_src_hopper!(b::TPoisson, lo::NTuple{3,Int}, hi::NTuple{3,Int}, r, x, u, op::Op{3}, idt, xf)
+function launch_resid_src_tiled!(b::TPoisson, lo::NTuple{3,Int}, hi::NTuple{3,Int}, r, x, u, op::Op{3}, idt, xf)
     red = b.red
     if xf === nothing
-        return launch_z4(k_resid_src_hopper!, lo, hi, red.ps, red.ps2, red.pm, r, x, u, op, idt; cap=length(red.ps))
+        return launch_z4(k_resid_src_tiled!, lo, hi, red.ps, red.ps2, red.pm, r, x, u, op, idt; cap=length(red.ps))
     end
     nx, ny, nz = hi .- lo .+ 1
     if nx < 3 || ny < 3 || nz < 3
         return launch(k_resid_src!, lo, hi, red.ps, red.ps2, red.pm, r, x, u, u, op, idt, false, xf; cap=length(red.ps))
     end
-    nb1 = launch_z4(k_resid_src_hopper!, lo .+ 1, hi .- 1, red.ps, red.ps2, red.pm, r, x, u, op, idt; cap=length(red.ps))
+    nb1 = launch_z4(k_resid_src_tiled!, lo .+ 1, hi .- 1, red.ps, red.ps2, red.pm, r, x, u, op, idt; cap=length(red.ps))
     nx2 = nx - 2; ny2 = ny - 2
     strip = (nx * ny >= BIG_PLANE) ? 4 : 1
     v_blk = 8 * strip
@@ -959,7 +959,7 @@ function launch_resid_src_hopper!(b::TPoisson, lo::NTuple{3,Int}, hi::NTuple{3,I
     bx3 = cld(nx2, 32); by3 = cld(ny2, v_blk); n3 = bx3 * by3
     nb2 = 2 * (n1 + n2 + n3)
     checkcap(red, nb1 + nb2)
-    @cuda threads=(32, 8) blocks=nb2 k_resid_src_shell_hopper!(
+    @cuda threads=(32, 8) blocks=nb2 k_resid_src_shell_tiled!(
         Int32.(lo), Int32.(hi), Int32(nb1), Int32(strip),
         Int32(bx1), Int32(n1), Int32(bx2), Int32(n2), Int32(bx3), Int32(n3),
         red.ps, red.ps2, red.pm, r, x, u, op, idt, xf)
@@ -967,7 +967,7 @@ function launch_resid_src_hopper!(b::TPoisson, lo::NTuple{3,Int}, hi::NTuple{3,I
 end
 
 # Single-wave residual kernel for Biot-Savart BCs with Vzero and regular-interior moving-body fast path (4 z-planes per thread).
-function k_resid_biot_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ps, ps2, pm, r, x, u, V,
+function k_resid_biot_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ps, ps2, pm, r, x, u, V,
                               op::Op{3}, idt, ::Val{HV}) where HV
     i = lo[1] + (blockIdx().x - i32) * blockDim().x + threadIdx().x - i32
     j = lo[2] + (blockIdx().y - i32) * blockDim().y + threadIdx().y - i32
@@ -1011,7 +1011,7 @@ end
 
 
 # Z-ring residual kernel for static/uniform Biot-Savart BCs (`Vzero == true`, 8 z-planes per thread).
-function k_resid_biot_zring_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ps, ps2, pm, r, x, u, V,
+function k_resid_biot_zring_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ps, ps2, pm, r, x, u, V,
                                     op::Op{3}, idt, ::Val{HV}) where HV
     i = lo[1] + (blockIdx().x - i32) * blockDim().x + threadIdx().x - i32
     j = lo[2] + (blockIdx().y - i32) * blockDim().y + threadIdx().y - i32
@@ -1072,7 +1072,7 @@ end
 
 
 # Coarse-level 16-load shared-internal-black Float32 restriction for full 2x2x2 coarsening (`ϵ` ghosts are 0).
-function k_restrict_rb_coarse_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, rc, cx, gc::Grid{3}, ϵ, op::Op{3})
+function k_restrict_rb_coarse_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, rc, cx, gc::Grid{3}, ϵ, op::Op{3})
     Ic, ok = cellidx(lo, hi); ok || return nothing
     gf = op.g; per = op.per; n1, n2, n3 = gf.n
     ic, jc, kc = Ic
@@ -1130,7 +1130,7 @@ function k_restrict_rb_coarse_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, 
 end
 
 # Upfront-load, bitwise-parity Float32 coarse RBGS half sweep (x-paired).
-function k_vgs_s_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, zb, rb, op::Op{3}, k0::Int32)
+function k_vgs_s_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, zb, rb, op::Op{3}, k0::Int32)
     Iv, ok = cellidx(lo, hi); ok || return nothing
     g = op.g
     p = (Iv[2] + Iv[3] + k0) & i32
@@ -1156,7 +1156,7 @@ function k_vgs_s_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, zb, rb, op::O
 end
 
 # Paired divergence-free coarse prolongation + first red GS sweep (shares `ϵb` and `cx` per x-pair).
-function k_vprol_red_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, zb, ϵb, cx, gc::Grid{3}, c::Per, rb, op::Op{3})
+function k_vprol_red_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, zb, ϵb, cx, gc::Grid{3}, c::Per, rb, op::Op{3})
     Iv, ok = cellidx(lo, hi); ok || return nothing
     g, per = op.g, op.per
     n1 = g.n[1]; iv = Iv[1]; j = Iv[2]; k = Iv[3]
@@ -1222,7 +1222,7 @@ function k_vprol_red_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, zb, ϵb, 
 end
 
 # Paired divergence-free coarse final black sweep + red copy (reuses `zb[l_r]` in register).
-function k_vblk_coarse_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, xb, zb, rb, op::Op{3})
+function k_vblk_coarse_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, xb, zb, rb, op::Op{3})
     Iv, ok = cellidx(lo, hi); ok || return nothing
     g, per = op.g, op.per
     n1 = g.n[1]; iv = Iv[1]; j = Iv[2]; k = Iv[3]
@@ -1264,13 +1264,13 @@ function k_vblk_coarse_hopper!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, xb, zb,
     return nothing
 end
 
-for k in (:k_prol_dz_sp_hopper!, :k_vgs_sp_hopper!, :k_restrict_rb_sp_hopper!,
-          :k_incr_proj_hopper!, :k_restrict_rb_coarse_hopper!, :k_vgs_s_hopper!,
-          :k_vprol_red_hopper!, :k_vblk_coarse_hopper!)
+for k in (:k_prol_dz_sp_tiled!, :k_vgs_sp_tiled!, :k_restrict_rb_sp_tiled!,
+          :k_incr_proj_tiled!, :k_restrict_rb_coarse_tiled!, :k_vgs_s_tiled!,
+          :k_vprol_red_tiled!, :k_vblk_coarse_tiled!)
     @eval kernel_threads(::typeof($k), ::Val{3}, ext) = ext[1]*ext[2] >= BIG_PLANE ? (32, 8, 1) : threads_for(Val(3))
     @eval shrinkable(::typeof($k)) = true
 end
-for k in (:k_prol_dz_sp2x_hopper!, :k_vgs_sp2x_hopper!, :k_vgs_sp4x_hopper!)
+for k in (:k_prol_dz_sp2x_tiled!, :k_vgs_sp2x_tiled!, :k_vgs_sp4x_tiled!)
     @eval kernel_threads(::typeof($k), ::Val{3}, ext) = (32, 8, 1)
     @eval shrinkable(::typeof($k)) = true
 end

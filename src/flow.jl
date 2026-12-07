@@ -302,10 +302,10 @@ function k_momslabs!(nt, lo::NTuple{K}, ext::NTuple{K}, start::NTuple{K,Int32}, 
     return nothing
 end
 function launch_mom!(a::TFlow{D,T}, out, uin, t, corr, λ = (D == 3 && a.λ === WaterLily.quick) ? quick_fast : a.λ, dt=a.Δt[end]) where {D,T}
-    if D == 3 && use_hopper() && (a.mom_chi[1] - a.mom_clo[1] >= 2) && (a.mom_chi[2] - a.mom_clo[2] >= 2)
+    if D == 3 && use_tiled() && (a.mom_chi[1] - a.mom_clo[1] >= 2) && (a.mom_chi[2] - a.mom_clo[2] >= 2)
         ext = a.mom_chi .- a.mom_clo .+ 1
         plane = ext[1] * ext[2]
-        (plane >= BIG_PLANE || (plane * ext[3] >= 6_000_000 && ext[3] >= 256)) && return launch_mom_hopper!(a, out, uin, t, corr, λ, dt)
+        (plane >= BIG_PLANE || (plane * ext[3] >= 6_000_000 && ext[3] >= 256)) && return launch_mom_tiled!(a, out, uin, t, corr, λ, dt)
     end
     launch_core!(a, a.mom_clo, a.mom_chi, out, uin, t, corr, λ, dt)
     launch1(k_momslabs!, a.slab_nt, a.slab_lo, a.slab_ext, a.slab_start, out, uin, a.u⁰, a.grid, dt, a.ν, λ, a.per, a.acc, T(t), corr)
@@ -528,7 +528,7 @@ function WaterLily.mom_step!(a::TFlow{D,T}, b::AbstractPoisson; udf=nothing, poi
     isnothing(udf) || return mom_step_udf!(a, b; udf, poisson_kwargs, kwargs...)
     a.u, a.u⁰ = a.u⁰, a.u                     # u⁰ ← u (no copy)
     t₁ = sum(a.Δt); t₀ = t₁ - a.Δt[end]
-    fast = b isa TPoisson && use_hopper() && D == 3 && b.usevrb &&
+    fast = b isa TPoisson && use_tiled() && D == 3 && b.usevrb &&
            a.bc isa ConstBC && a.acc === nothing && a.Vzero &&
            all(d -> a.grid.n[d] >= 5, 1:3) && get(poisson_kwargs, :itmx, 32) >= 1
     # predictor

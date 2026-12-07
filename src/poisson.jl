@@ -1434,7 +1434,6 @@ function vrb_coarse!(p::TPoisson, l::Int, lb::Int)
     else
         launch(k_restrict_rb!, inside_lo(gc), inside_hi(gc), coarse.r, coarse.x, gc, fine.ϵ, fine.op, cp, p.scd)
     end
-    vgs_k = (use_tiled() && D == 3) ? k_vgs_s_tiled! : k_vgs_s!
     if l + 1 == lb
         bottom!(p, lb; swap=false)
     elseif l + 1 < length(p.levels)
@@ -1443,8 +1442,14 @@ function vrb_coarse!(p::TPoisson, l::Int, lb::Int)
         # coarsest level when no level fits in `k_bottom!`: 3 full RBGS sweeps into `coarse.x`
         clo, chi = gs_range_x(gc)
         launch(k_pre_rb32!, clo, chi, coarse.x, coarse.r, coarse.op)
-        for k0 in (Int32(2), Int32(1), Int32(2), Int32(1))
-            launch(vgs_k, clo, chi, coarse.x, coarse.r, coarse.op, k0)
+        if use_tiled() && D == 3
+            for k0 in (Int32(2), Int32(1), Int32(2), Int32(1))
+                launch(k_vgs_s_tiled!, clo, chi, coarse.x, coarse.r, coarse.op, k0, Val(false))
+            end
+        else
+            for k0 in (Int32(2), Int32(1), Int32(2), Int32(1))
+                launch(k_vgs_s!, clo, chi, coarse.x, coarse.r, coarse.op, k0)
+            end
         end
     end
     if usegs2(fine.op)
@@ -1453,15 +1458,15 @@ function vrb_coarse!(p::TPoisson, l::Int, lb::Int)
         gs2!(fine.ϵ, fine.x, fine.r, fine.op, 2)
     else
         if use_tiled() && D == 3
-            launch(k_vprol_red_tiled!, lo, hi, fine.z, fine.ϵ, coarse.x, gc, cp, fine.r, fine.op)
+            pdl = is_sm90()
+            launch(k_vprol_red_tiled!, lo, hi, fine.z, fine.ϵ, coarse.x, gc, cp, fine.r, fine.op, Val(pdl); pdl=false)
+            launch(k_vgs_s_tiled!, lo, hi, fine.z, fine.r, fine.op, Int32(1), Val(pdl); pdl=pdl)
+            launch(k_vgs_s_tiled!, lo, hi, fine.z, fine.r, fine.op, Int32(2), Val(pdl); pdl=pdl)
+            launch(k_vblk_coarse_tiled!, lo, hi, fine.x, fine.z, fine.r, fine.op, Val(pdl); pdl=pdl)
         else
             launch(k_vprol_red!, inside_lo(gf), inside_hi(gf), fine.z, fine.ϵ, coarse.x, gc, cp, fine.r, fine.op)
-        end
-        launch(vgs_k, lo, hi, fine.z, fine.r, fine.op, Int32(1))
-        launch(vgs_k, lo, hi, fine.z, fine.r, fine.op, Int32(2))
-        if use_tiled() && D == 3
-            launch(k_vblk_coarse_tiled!, lo, hi, fine.x, fine.z, fine.r, fine.op)
-        else
+            launch(k_vgs_s!, lo, hi, fine.z, fine.r, fine.op, Int32(1))
+            launch(k_vgs_s!, lo, hi, fine.z, fine.r, fine.op, Int32(2))
             launch(k_vblk_coarse!, inside_lo(gf), inside_hi(gf), fine.x, fine.z, fine.r, fine.op)
         end
     end
@@ -1494,17 +1499,23 @@ function vrb_body!(p::TPoisson; fix::Bool=false, exclb::Bool=false)
     else
         clo, chi = gs_range_x(g2)
         launch(k_pre_rb32!, clo, chi, c2.x, c2.r, c2.op)
-        vgs_k = (use_tiled() && length(g1.n) == 3) ? k_vgs_s_tiled! : k_vgs_s!
-        for k0 in (Int32(2), Int32(1), Int32(2), Int32(1))
-            launch(vgs_k, clo, chi, c2.x, c2.r, c2.op, k0)
+        if use_tiled() && length(g1.n) == 3
+            for k0 in (Int32(2), Int32(1), Int32(2), Int32(1))
+                launch(k_vgs_s_tiled!, clo, chi, c2.x, c2.r, c2.op, k0, Val(false))
+            end
+        else
+            for k0 in (Int32(2), Int32(1), Int32(2), Int32(1))
+                launch(k_vgs_s!, clo, chi, c2.x, c2.r, c2.op, k0)
+            end
         end
     end
     if use_tiled() && length(g1.n) == 3
-        launch_prol_dz_sp_tiled!(p.ϵb, p.ϵr, p.rb, p.rr, p.regb, p.regr, c2.x, g2, cp, top.r, top.op, gb, p.scd)
-        launch_vgs_sp_tiled!(p.ϵb, p.ϵr, p.rb, p.regb, top.op, gb, Int32(1))
-        launch_vgs_sp_tiled!(p.ϵr, p.ϵb, p.rr, p.regr, top.op, gb, Int32(2))
-        launch_vgs_sp_tiled!(p.ϵb, p.ϵr, p.rb, p.regb, top.op, gb, Int32(1))
-        !exclb && launch_vgs_sp_tiled!(p.ϵr, p.ϵb, p.rr, p.regr, top.op, gb, Int32(2))
+        pdl = is_sm90()
+        launch_prol_dz_sp_tiled!(p.ϵb, p.ϵr, p.rb, p.rr, p.regb, p.regr, c2.x, g2, cp, top.r, top.op, gb, p.scd, pdl)
+        launch_vgs_sp_tiled!(p.ϵb, p.ϵr, p.rb, p.regb, top.op, gb, Int32(1), pdl)
+        launch_vgs_sp_tiled!(p.ϵr, p.ϵb, p.rr, p.regr, top.op, gb, Int32(2), pdl)
+        launch_vgs_sp_tiled!(p.ϵb, p.ϵr, p.rb, p.regb, top.op, gb, Int32(1), pdl)
+        !exclb && launch_vgs_sp_tiled!(p.ϵr, p.ϵb, p.rr, p.regr, top.op, gb, Int32(2), pdl)
     else
         launch(k_prol_dz_sp!, slo, shi, p.ϵb, p.ϵr, p.rb, p.rr, p.regb, p.regr, c2.x, g2, cp, top.r, top.op, gb, p.scd)
         launch(k_vgs_sp!, slo, shi, p.ϵb, p.ϵr, p.rb, p.regb, top.op, gb, Int32(1))

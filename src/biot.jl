@@ -532,7 +532,8 @@ end
 @inline read_n(n::Int32) = n
 @inline read_n(cs::Tuple) = @inbounds cs[1][cs[2]]
 @inline nbucket(n::Int) = n <= 0 ? 0 : max(256, nextpow(2, n))
-function k_interact!(n_arg, tar, idx, own, ω, g::Grid{D}, top::Bool, bottom::Bool, P::Int32, imgs::NTuple{K,Int32}) where {D,K}
+function k_interact!(n_arg, tar, idx, own, ω, g::Grid{D}, top::Bool, bottom::Bool, P::Int32, imgs::NTuple{K,Int32}, ::Val{PDL}) where {D,K,PDL}
+    PDL && pdl_wait()
     n = read_n(n_arg)
     n <= Int32(0) && return nothing
     t = tid1() - i32
@@ -571,6 +572,7 @@ function k_interact!(n_arg, tar, idx, own, ω, g::Grid{D}, top::Bool, bottom::Bo
         @inbounds ω[li] = v
         @inbounds own[j] = v
     end
+    PDL && pdl_launch_dependents()
     return nothing
 end
 @inline sel(t::NTuple{3,Int32}, j) = j == i32 ? t[1] : j == Int32(2) ? t[2] : t[3]
@@ -581,8 +583,9 @@ end
     return (Ij & i32) == i32 ? ((Ij >> i32) == sel(gc.n, j) - Int32(2) ? Int32(0) : i32) :
                                ((Ij >> i32) == i32 ? Int32(0) : -i32)
 end
-function k_project!(n, tar, a, g::Grid{D}, b, gc::Grid{D}) where D
+function k_project!(n, tar, a, g::Grid{D}, b, gc::Grid{D}, ::Val{PDL}) where {D,PDL}
     k = tid1(); k <= n || return
+    PDL && pdl_wait()
     li = @inbounds tar[k]
     i = Base.udiv_int(li - i32, g.nc) + i32
     l = li - (i-i32)*g.nc
@@ -599,6 +602,7 @@ function k_project!(n, tar, a, g::Grid{D}, b, gc::Grid{D}) where D
         @inbounds v = 0.125f0*(3f0*b[lc] + b[lc+dj])
     end
     @inbounds a[li] += v
+    PDL && pdl_launch_dependents()
     return nothing
 end
 """
@@ -619,7 +623,7 @@ function fmm!(b::TBiotPoisson{T,S,V,D}, ω1; update=false, graph::Bool=true) whe
     key = (objectid(ω1), update, update ? Tuple(nbucket(x) for x in b.nnear) : ())
     run_fmm() = begin
         for l in 1:nl
-            update && launch1(k_settar!, length(b.tar[l]), b.tar[l], ωs[l], b.own[l])
+            update && launch1(k_settar!, length(b.tar[l]), b.tar[l], ωs[l], b.own[l], Val(false))
             n = update ? b.nnear[l] : length(b.tar[l])
             n == 0 && continue
             nbkt = update ? nbucket(n) : n
@@ -627,18 +631,20 @@ function fmm!(b::TBiotPoisson{T,S,V,D}, ω1; update=false, graph::Bool=true) whe
             # per target, and at least one per image sum, which keeps the sources per warp small
             P = clamp(prevpow(2, max(1, 32768 ÷ nbkt)), min(2^length(b.images), 16), 16)
             n_arg = update ? (b.bst, Int32(6 + l)) : Int32(n)
-            @cuda threads=256 blocks=cld(nbkt*P, 256) k_interact!(n_arg, b.tar[l], update ? b.near[l] : nothing, b.own[l], ωs[l], b.g[l], l == 1, l == nl, Int32(P), b.images)
+            @cuda threads=256 blocks=cld(nbkt*P, 256) k_interact!(n_arg, b.tar[l], update ? b.near[l] : nothing, b.own[l], ωs[l], b.g[l], l == 1, l == nl, Int32(P), b.images, Val(false))
         end
         for l in nl-1:-1:1
-            launch1(k_project!, length(b.tar[l]), b.tar[l], ωs[l], b.g[l], ωs[l+1], b.g[l+1])
+            launch1(k_project!, length(b.tar[l]), b.tar[l], ωs[l], b.g[l], ωs[l+1], b.g[l+1], Val(false))
         end
     end
     graph ? graphed_biot!(run_fmm, b.fmm_graphs, b.fmm_seen, key) : run_fmm()
 end
 # a[tar[k]] = s[k]
-function k_settar!(n, tar, a, s)
+function k_settar!(n, tar, a, s, ::Val{PDL}) where PDL
     k = tid1(); k <= n || return
+    PDL && pdl_wait()
     @inbounds a[tar[k]] = s[k]
+    PDL && pdl_launch_dependents()
     return nothing
 end
 

@@ -109,6 +109,8 @@ const IS_TILED = Dict{Int,Bool}()
 is_tiled_gpu() = get!(() -> (c = CUDA.capability(CUDA.device()); c >= v"9.0" || c == v"8.0"), IS_TILED, CUDA.deviceid(CUDA.device()))
 const IS_SM90 = Dict{Int,Bool}()
 is_sm90() = get!(() -> CUDA.capability(CUDA.device()) >= v"9.0", IS_SM90, CUDA.deviceid(CUDA.device()))
+const IS_SM80 = Dict{Int,Bool}()
+is_sm80() = get!(() -> CUDA.capability(CUDA.device()) >= v"8.0", IS_SM80, CUDA.deviceid(CUDA.device()))
 use_tiled() = TILED_BACKEND[] === :tiled || (TILED_BACKEND[] === :auto && is_tiled_gpu())
 # From this many cells in an x-y plane, the halo planes of a stencil kernel no longer stay in a
 # 6 MB L2 between neighbouring blocks (see AGENTS.md); smaller boxes keep the default shape.
@@ -133,7 +135,7 @@ then the shape is halved in its last dimension until it fits if `shrinkable(k)`,
 error otherwise. `cap`: most blocks the caller has room for.
 """
 function launch(k::K, lo::NTuple{D,<:Integer}, hi::NTuple{D,<:Integer}, args...;
-                th=kernel_threads(k, Val(D), hi .- lo .+ 1), cap=typemax(Int)) where {K,D}
+                th=kernel_threads(k, Val(D), hi .- lo .+ 1), cap=typemax(Int), pdl::Bool=false) where {K,D}
     th, bl = launch_dims(lo, hi, th)
     prod(bl) == 0 && return 0
     if prod(th) > SAFE_THREADS
@@ -145,7 +147,11 @@ function launch(k::K, lo::NTuple{D,<:Integer}, hi::NTuple{D,<:Integer}, args...;
         end
     end
     prod(bl) <= cap || throw(ArgumentError("$k needs $(prod(bl)) blocks, there is room for $cap"))
-    @cuda threads=th blocks=bl k(Int32.(lo), Int32.(hi), args...)
+    if pdl && is_sm90()
+        @cuda threads=th blocks=bl dependent=true k(Int32.(lo), Int32.(hi), args...)
+    else
+        @cuda threads=th blocks=bl k(Int32.(lo), Int32.(hi), args...)
+    end
     return prod(bl)
 end
 # A block of up to 256 threads always fits: the register file holds 64k registers per block and a
@@ -213,9 +219,13 @@ end
     I = j == 1 ? (lo[1], lo[2] + t[1] - i32) : (lo[1] + t[1] - i32, lo[2])
     return I, (I[1] <= hi[1]) & (I[2] <= hi[2])
 end
-function launch1(k::K, n::Integer, args...; threads=256) where K
+function launch1(k::K, n::Integer, args...; threads=256, pdl::Bool=false) where K
     n <= 0 && return nothing
-    @cuda threads=threads blocks=cld(n,threads) k(Int32(n), args...)
+    if pdl && is_sm90()
+        @cuda threads=threads blocks=cld(n,threads) dependent=true k(Int32(n), args...)
+    else
+        @cuda threads=threads blocks=cld(n,threads) k(Int32(n), args...)
+    end
     nothing
 end
 inside_lo(::Grid{D}) where D = ntuple(_->2, D)

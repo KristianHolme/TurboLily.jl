@@ -33,7 +33,8 @@ end
 
 # Full-x, interior-y/z (`2:n1-1`, `3:n2-2`, `3:n3-2`) momentum core: 31×7 cells/plane in (32,8,1) blocks.
 function k_momc_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, zc::Int32, out, uin, u0, g::AGrid{3},
-                        dt, ν::T, λ::F, per, acc::A, t::T, ::Val{corr}, ::Val{same_u}, ::Val{SH_U3}) where {T,F,A,corr,same_u,SH_U3}
+                        dt, ν::T, λ::F, per, acc::A, t::T, ::Val{corr}, ::Val{same_u}, ::Val{SH_U3},
+                        ::Val{PUIN}, ::Val{PU0}, ::Val{PO}) where {T,F,A,corr,same_u,SH_U3,PUIN,PU0,PO}
     sh_u = CuStaticSharedArray(Float32, (36, 11, 3))
     sh_fy = CuStaticSharedArray(Float32, (32, 8, 3, 2))
     sh_u3p1 = CuStaticSharedArray(Float32, SH_U3 ? (32, 9, 2) : (1, 1, 1))
@@ -61,11 +62,9 @@ function k_momc_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, zc::Int32, out,
     fz2 = active ? fluxi(Int32(3), Int32(2), l0_arr, uin, g, λ, ν) : zero(T)
     fz3 = active ? fluxi(Int32(3), Int32(3), l0_arr, uin, g, λ, ν) : zero(T)
 
-    @inbounds begin
-        u1_m1 = uin[l0_arr - sz];      u1_0 = uin[l0_arr];      u1_p1 = uin[l0_arr + sz]
-        u2_m1 = uin[l0_arr - sz + c2]; u2_0 = uin[l0_arr + c2]; u2_p1 = uin[l0_arr + sz + c2]
-        u3_m1 = uin[l0_arr - sz + c3]; u3_0 = uin[l0_arr + c3]; u3_p1 = uin[l0_arr + sz + c3]
-    end
+    u1_m1 = gload(uin, l0_arr - sz, Val(PUIN));      u1_0 = gload(uin, l0_arr, Val(PUIN));      u1_p1 = gload(uin, l0_arr + sz, Val(PUIN))
+    u2_m1 = gload(uin, l0_arr - sz + c2, Val(PUIN)); u2_0 = gload(uin, l0_arr + c2, Val(PUIN)); u2_p1 = gload(uin, l0_arr + sz + c2, Val(PUIN))
+    u3_m1 = gload(uin, l0_arr - sz + c3, Val(PUIN)); u3_0 = gload(uin, l0_arr + c3, Val(PUIN)); u3_p1 = gload(uin, l0_arr + sz + c3, Val(PUIN))
 
     # Single-pass perimeter halo (3 cols × 11 rows = 33 + top/bottom 3 rows × 32 cols = 96 -> 129 items)
     do_halo = tlin < Int32(129)
@@ -98,9 +97,9 @@ function k_momc_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, zc::Int32, out,
                 sh_u[sx, syt, 2] = u2_0
                 sh_u[sx, syt, 3] = u3_0
                 if do_halo
-                    sh_u[lx + i32, ly + i32, 1] = uin[gh]
-                    sh_u[lx + i32, ly + i32, 2] = uin[gh + c2]
-                    sh_u[lx + i32, ly + i32, 3] = uin[gh + c3]
+                    sh_u[lx + i32, ly + i32, 1] = gload(uin, gh, Val(PUIN))
+                    sh_u[lx + i32, ly + i32, 2] = gload(uin, gh + c2, Val(PUIN))
+                    sh_u[lx + i32, ly + i32, 3] = gload(uin, gh + c3, Val(PUIN))
                 end
             end
             gh += sz
@@ -135,7 +134,7 @@ function k_momc_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, zc::Int32, out,
             if SH_U3
                 @inbounds sh_u3p1[tx, ty + i32, slot] = u3_p1
                 if ty == i32
-                    @inbounds sh_u3p1[tx, i32, slot] = uin[l + sz - sy + c3]
+                    @inbounds sh_u3p1[tx, i32, slot] = gload(uin, l + sz - sy + c3, Val(PUIN))
                 end
             end
             sync_threads()
@@ -154,23 +153,19 @@ function k_momc_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, zc::Int32, out,
             if SH_U3
                 @inbounds sh_u3p1[tx, ty + i32, slot] = u3_p1
                 if ty == i32
-                    @inbounds sh_u3p1[tx, i32, slot] = uin[l + sz - sy + c3]
+                    @inbounds sh_u3p1[tx, i32, slot] = gload(uin, l + sz - sy + c3, Val(PUIN))
                 end
             end
             sync_threads()
         end
 
         u3_p1_up = shfl_up_sync(0xffffffff, u3_p1, Int32(1))
-        @inbounds begin
-            u1_p2 = uin[l + Int32(2) * sz]
-            u2_p2 = uin[l + Int32(2) * sz + c2]
-            u3_p2 = uin[l + Int32(2) * sz + c3]
-        end
+        u1_p2 = gload(uin, l + Int32(2) * sz, Val(PUIN))
+        u2_p2 = gload(uin, l + Int32(2) * sz + c2, Val(PUIN))
+        u3_p2 = gload(uin, l + Int32(2) * sz + c3, Val(PUIN))
         if active
-            @inbounds begin
-                u3_p1_xm = tx == i32 ? uin[l + sz - i32 + c3] : u3_p1_up
-                u3_p1_ym = SH_U3 ? sh_u3p1[tx, ty, slot] : uin[l + sz - sy + c3]
-            end
+            u3_p1_xm = tx == i32 ? gload(uin, l + sz - i32 + c3, Val(PUIN)) : u3_p1_up
+            u3_p1_ym = SH_U3 ? @inbounds(sh_u3p1[tx, ty, slot]) : gload(uin, l + sz - sy + c3, Val(PUIN))
             fz1_hi = zflux_hi(u1_m1, u1_0, u1_p1, u1_p2, u3_p1, u3_p1_xm, λ, ν)
             fz2_hi = zflux_hi(u2_m1, u2_0, u2_p1, u2_p2, u3_p1, u3_p1_ym, λ, ν)
             fz3_hi = zflux_hi(u3_m1, u3_0, u3_p1, u3_p2, u3_p1, u3_0,     λ, ν)
@@ -182,12 +177,12 @@ function k_momc_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, zc::Int32, out,
             r1 = (((((zero(T) + fx1) - fx1_hi) + fy1) - fy1_hi) + fz1) - fz1_hi + accel(acc, i32,      (x, y, z), t, T)
             r2 = (((((zero(T) + fx2) - fx2_hi) + fy2) - fy2_hi) + fz2) - fz2_hi + accel(acc, Int32(2), (x, y, z), t, T)
             r3 = (((((zero(T) + fx3) - fx3_hi) + fy3) - fy3_hi) + fz3) - fz3_hi + accel(acc, Int32(3), (x, y, z), t, T)
-            @fastmath v1 = (same_u ? u1_0 : @inbounds(u0[l])) + dtv * r1
-            @fastmath v2 = (same_u ? u2_0 : @inbounds(u0[l + c2])) + dtv * r2
-            @fastmath v3 = (same_u ? u3_0 : @inbounds(u0[l + c3])) + dtv * r3
-            @inbounds out[l]      = corr ? T(0.5) * (u1_0 + v1) : v1
-            @inbounds out[l + c2] = corr ? T(0.5) * (u2_0 + v2) : v2
-            @inbounds out[l + c3] = corr ? T(0.5) * (u3_0 + v3) : v3
+            @fastmath v1 = (same_u ? u1_0 : gload(u0, l, Val(PU0))) + dtv * r1
+            @fastmath v2 = (same_u ? u2_0 : gload(u0, l + c2, Val(PU0))) + dtv * r2
+            @fastmath v3 = (same_u ? u3_0 : gload(u0, l + c3, Val(PU0))) + dtv * r3
+            gstore!(out, l,      corr ? T(0.5) * (u1_0 + v1) : v1, Val(PO))
+            gstore!(out, l + c2, corr ? T(0.5) * (u2_0 + v2) : v2, Val(PO))
+            gstore!(out, l + c3, corr ? T(0.5) * (u3_0 + v3) : v3, Val(PO))
         else
             fz1_hi = zero(T); fz2_hi = zero(T); fz3_hi = zero(T)
         end
@@ -207,9 +202,11 @@ function launch_mom_tiled!(a::TFlow{3,T}, out, uin, t, corr, λ, dt=a.Δt[end]) 
         bx = cld(ext[1], 31); by = cld(ext[2], 7)
         zc = Int32(16)
         bl = (bx, by, cld(ext[3], Int(zc)))
+        sm80 = is_sm80()
         @cuda threads=(32, 8, 1) blocks=bl k_momc_tiled!(
             Int32.(clo), Int32.(chi), zc, out, uin, a.u⁰, a.sgrid, dt, a.ν, λ, a.per, a.acc, T(t),
-            Val(corr), Val(uin === a.u⁰), Val(!is_sm90()))
+            Val(corr), Val(uin === a.u⁰), Val(!is_sm90()),
+            Val(sm80 ? :last_l2 : :def), Val(sm80 ? :cs : :def), Val(sm80 ? :na : :def))
         launch1(k_momslabs!, a.slab_nt, a.slab_lo, a.slab_ext, a.slab_start,
                 out, uin, a.u⁰, a.grid, dt, a.ν, λ, a.per, a.acc, T(t), corr)
     else

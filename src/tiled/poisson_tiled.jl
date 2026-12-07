@@ -41,7 +41,7 @@ end
 # Vectorized Float16x2 (32-bit LDG/STG + warp-shared cx, c[1] == true, n1-2 == 2*gb.n[1]) level-1 prolongation.
 function k_prol_dz_sp2x_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32},
                                 ϵb2, ϵb, ϵr2, rb2, rr2, regb2, regr2,
-                                cx, gc::Grid{3}, c::Per, r, op::Op{3}, gb::Grid{3}, scd)
+                                cx, gc::Grid{3}, c::Per, r, op::Op{3}, gb::Grid{3}, scd, ::Val{PDL}) where PDL
     t = tid3()
     iv2 = lo[1] + t[1] - i32; j = lo[2] + t[2] - i32; k = lo[3] + t[3] - i32
     (j <= hi[2]) & (k <= hi[3]) || return nothing
@@ -49,6 +49,7 @@ function k_prol_dz_sp2x_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32},
     ok = iv2 <= nx2
     mask = vote_ballot_sync(0xffffffff, ok)
     ok || return nothing
+    PDL && pdl_wait()
 
     sc = @inbounds scd[1]; isc = @inbounds scd[2]
     g = op.g; per = op.per; n2 = g.n[2]; n3 = g.n[3]
@@ -199,10 +200,11 @@ function k_prol_dz_sp2x_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32},
     @inbounds rb2[lb2] = (pack16(vb0, sc), pack16(vb1, sc))
     @inbounds rr2[lb2] = (pack16(rt0, sc), pack16(rt1, sc))
     @inbounds ϵr2[lb2] = (pack16(er0, sc), pack16(er1, sc))
+    PDL && pdl_launch_dependents()
     return nothing
 end
 
-@inline function launch_prol_dz_sp_tiled!(ϵb, ϵr, rb, rr, regb, regr, cx, gc::Grid{3}, c::Per, r, op::Op{3}, gb::Grid{3}, scd)
+@inline function launch_prol_dz_sp_tiled!(ϵb, ϵr, rb, rr, regb, regr, cx, gc::Grid{3}, c::Per, r, op::Op{3}, gb::Grid{3}, scd, pdl::Bool=false)
     slo, shi = split_range(op.g, gb)
     if c[1] && iseven(gb.n[1]) && (Int(op.g.n[1]) - 2 == 2 * Int(gb.n[1]))
         shi2 = (shi[1] >> 1, shi[2], shi[3])
@@ -211,17 +213,18 @@ end
                reinterpret(NTuple{2,Float16}, ϵr),
                reinterpret(NTuple{2,Float16}, rb), reinterpret(NTuple{2,Float16}, rr),
                reinterpret(NTuple{2,UInt8}, regb), reinterpret(NTuple{2,UInt8}, regr),
-               cx, gc, c, r, op, gb, scd)
+               cx, gc, c, r, op, gb, scd, Val(pdl); pdl=pdl)
     else
-        launch(k_prol_dz_sp_tiled!, slo, shi, ϵb, ϵr, rb, rr, regb, regr, cx, gc, c, r, op, gb, scd)
+        launch(k_prol_dz_sp_tiled!, slo, shi, ϵb, ϵr, rb, rr, regb, regr, cx, gc, c, r, op, gb, scd, Val(pdl); pdl=pdl)
     end
     return nothing
 end
 
 # Single-wave upfront-load level-1 prolongation + first red GS sweep (deduplicates `cx` per pair when `c[1]`).
 function k_prol_dz_sp_tiled!(lo, hi, ϵb, ϵr, rb, rr, regb, regr, cx, gc::Grid{3}, c::Per,
-                               r, op::Op{3}, gb::Grid{3}, scd)
+                               r, op::Op{3}, gb::Grid{3}, scd, ::Val{PDL}) where PDL
     Iv, ok = cellidx(lo, hi); ok || return
+    PDL && pdl_wait()
     sc = @inbounds scd[1]; isc = @inbounds scd[2]
     g = op.g; n1 = g.n[1]; iv = Iv[1]; j = Iv[2]; k = Iv[3]
     lb = split_lin(gb, Iv)
@@ -271,16 +274,18 @@ function k_prol_dz_sp_tiled!(lo, hi, ϵb, ϵr, rb, rr, regb, regr, cx, gc::Grid{
         @inbounds rr[lb] = pack16(rt, sc)
         @inbounds ϵr[lb] = pack16((rt - isc * od) * iD, sc)
     end
+    PDL && pdl_launch_dependents()
     return nothing
 end
 
 # Single-wave upfront-load RBGS half sweep on split Float16 buffers.
-function k_vgs_sp_tiled!(lo, hi, outc, inc, rc, regc, op::Op{3}, gb::Grid{3}, k0::Int32)
+function k_vgs_sp_tiled!(lo, hi, outc, inc, rc, regc, op::Op{3}, gb::Grid{3}, k0::Int32, ::Val{PDL}) where PDL
     Iv, ok = cellidx(lo, hi); ok || return
     g = op.g; iv = Iv[1]
     q = (Iv[2] + Iv[3] + k0 - i32) & i32
     i = Int32(2) * iv + q
     i <= g.n[1] - i32 || return
+    PDL && pdl_wait()
     I = (i, Iv[2], Iv[3]); l = lin(g, I)
     lb = split_lin(gb, Iv)
     rval = Float32(@inbounds rc[lb])
@@ -289,11 +294,12 @@ function k_vgs_sp_tiled!(lo, hi, outc, inc, rc, regc, op::Op{3}, gb::Grid{3}, k0
     o = withflag(op, flag)
     od = isreg(o, l) ? op.Lreg * pre_odsum(pe) : offdiag_f(o, I, l, pe)
     @inbounds outc[lb] = pack16((rval - od) * getiD(o, l), 1f0)
+    PDL && pdl_launch_dependents()
     return nothing
 end
 
 # Vectorized Float16x2 (32-bit LDG/STG) RBGS half sweep on split buffers (`iseven(gb.n[1]) && n1-2 == 2*gb.n[1]`).
-function k_vgs_sp2x_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, outc2, inc2, inc, rc2, regc2, op::Op{3}, gb::Grid{3}, k0::Int32)
+function k_vgs_sp2x_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, outc2, inc2, inc, rc2, regc2, op::Op{3}, gb::Grid{3}, k0::Int32, ::Val{PDL}) where PDL
     t = tid3()
     iv2 = lo[1] + t[1] - i32; j = lo[2] + t[2] - i32; k = lo[3] + t[3] - i32
     (j <= hi[2]) & (k <= hi[3]) || return nothing
@@ -301,6 +307,7 @@ function k_vgs_sp2x_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, outc2, inc2
     ok = iv2 <= nx2
     mask = vote_ballot_sync(0xffffffff, ok)
     ok || return nothing
+    PDL && pdl_wait()
 
     nx_half = gb.n[1]
     g = op.g; per = op.per; n2 = g.n[2]; n3 = g.n[3]
@@ -387,11 +394,12 @@ function k_vgs_sp2x_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, outc2, inc2
         v1 = (Float32(r_p[2]) - od1) * getiD(o1, l1)
     end
     @inbounds outc2[lb2] = (pack16(v0, 1f0), pack16(v1, 1f0))
+    PDL && pdl_launch_dependents()
     return nothing
 end
 
 # Vectorized Float16x4 (64-bit LDG/STG + warp-shuffle) RBGS half sweep on split buffers (`gb.n[1] & 3 == 0`).
-function k_vgs_sp4x_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, outc4, inc4, inc, rc4, regc4, op::Op{3}, gb::Grid{3}, k0::Int32)
+function k_vgs_sp4x_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, outc4, inc4, inc, rc4, regc4, op::Op{3}, gb::Grid{3}, k0::Int32, ::Val{PDL}) where PDL
     t = tid3()
     iv4 = lo[1] + t[1] - i32; j = lo[2] + t[2] - i32; k = lo[3] + t[3] - i32
     (j <= hi[2]) & (k <= hi[3]) || return nothing
@@ -399,6 +407,7 @@ function k_vgs_sp4x_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, outc4, inc4
     ok = iv4 <= nx4
     mask = vote_ballot_sync(0xffffffff, ok)
     ok || return nothing
+    PDL && pdl_wait()
 
     nx_half = gb.n[1]
     g = op.g; per = op.per; n2 = g.n[2]; n3 = g.n[3]
@@ -493,25 +502,26 @@ function k_vgs_sp4x_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, outc4, inc4
         v3 = (Float32(r_p[4]) - (isreg(o3, l3) ? op.Lreg * pre_odsum(pe3) : offdiag_f(o3, I3, l3, pe3))) * getiD(o3, l3)
     end
     @inbounds outc4[lb4] = (pack16(v0, 1f0), pack16(v1, 1f0), pack16(v2, 1f0), pack16(v3, 1f0))
+    PDL && pdl_launch_dependents()
     return nothing
 end
 
-@inline function launch_vgs_sp_tiled!(outc, inc, rc, regc, op::Op{3}, gb::Grid{3}, k0::Int32)
+@inline function launch_vgs_sp_tiled!(outc, inc, rc, regc, op::Op{3}, gb::Grid{3}, k0::Int32, pdl::Bool=false)
     slo, shi = split_range(op.g, gb)
     if gb.n[1] >= 128 && (gb.n[1] & 3 == 0) && (Int(op.g.n[1]) - 2 == 2 * Int(gb.n[1])) && (op.per[1] || is_sm90())
         shi4 = (shi[1] >> 2, shi[2], shi[3])
         launch(k_vgs_sp4x_tiled!, slo, shi4,
                reinterpret(NTuple{4,Float16}, outc), reinterpret(NTuple{4,Float16}, inc),
                inc, reinterpret(NTuple{4,Float16}, rc), reinterpret(NTuple{4,UInt8}, regc),
-               op, gb, k0)
+               op, gb, k0, Val(pdl); pdl=pdl)
     elseif iseven(gb.n[1]) && (Int(op.g.n[1]) - 2 == 2 * Int(gb.n[1]))
         shi2 = (shi[1] >> 1, shi[2], shi[3])
         launch(k_vgs_sp2x_tiled!, slo, shi2,
                reinterpret(NTuple{2,Float16}, outc), reinterpret(NTuple{2,Float16}, inc),
                inc, reinterpret(NTuple{2,Float16}, rc), reinterpret(NTuple{2,UInt8}, regc),
-               op, gb, k0)
+               op, gb, k0, Val(pdl); pdl=pdl)
     else
-        launch(k_vgs_sp_tiled!, slo, shi, outc, inc, rc, regc, op, gb, k0)
+        launch(k_vgs_sp_tiled!, slo, shi, outc, inc, rc, regc, op, gb, k0, Val(pdl); pdl=pdl)
     end
     return nothing
 end
@@ -702,7 +712,7 @@ end
 
 # Z-ring + x-warp-shuffle projection + CFL (4 z-planes per thread, sm_90+ fast path).
 function k_proj_cfl_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ps, pm,
-                            unew, uold, x, op::Op{3}, dt::T, bc::B, t::T, exit::Bool, xf) where {T,B}
+                            unew, uold, x, op::Op{3}, dt::T, bc::B, t::T, exit::Bool, xf, ::Val{PO}) where {T,B,PO}
     tx = threadIdx().x; ty = threadIdx().y
     i = lo[1] + (blockIdx().x - i32) * blockDim().x + tx - i32
     j = lo[2] + (blockIdx().y - i32) * blockDim().y + ty - i32
@@ -741,9 +751,9 @@ function k_proj_cfl_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ps, pm,
         v1_dn = shfl_down_sync(0xffffffff, v1_c, Int32(1))
         if ok_cell
             I = (i, j, k)
-            @inbounds unew[l] = v1_c
-            @inbounds unew[l + c2] = v2_c
-            @inbounds unew[l + c3] = v3_c
+            gstore!(unew, l, v1_c, Val(PO))
+            gstore!(unew, l + c2, v2_c, Val(PO))
+            gstore!(unew, l + c3, v3_c, Val(PO))
             xfaces!(xf, unew, I, l, g, (v1_c, v2_c, v3_c))
 
             x_p = 0f0; v3_p = 0f0; reg_p = 0x00
@@ -763,7 +773,7 @@ function k_proj_cfl_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ps, pm,
                 projv(uold, x, op, lu1, i32, isreg(op, lu1), dt)
             elseif bc === nothing
                 vup = @inbounds uold[l + i32]
-                @inbounds unew[l + i32] = vup
+                gstore!(unew, l + i32, vup, Val(PO))
                 vup
             elseif exit
                 @inbounds uold[l + i32]
@@ -782,7 +792,7 @@ function k_proj_cfl_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ps, pm,
                 projv(uold, x, op, lu2, Int32(2), isreg(op, lu2), dt)
             elseif bc === nothing
                 vup = @inbounds uold[l + sy + c2]
-                @inbounds unew[l + sy + c2] = vup
+                gstore!(unew, l + sy + c2, vup, Val(PO))
                 vup
             else
                 bc(Int32(2), loc(Int32(2), setj(I, 2, g.n[2]), T), t)
@@ -796,7 +806,7 @@ function k_proj_cfl_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ps, pm,
                 projv(uold, x, op, lu3, Int32(3), isreg(op, lu3), dt)
             elseif bc === nothing
                 vup = @inbounds uold[l + sz + c3]
-                @inbounds unew[l + sz + c3] = vup
+                gstore!(unew, l + sz + c3, vup, Val(PO))
                 vup
             else
                 bc(Int32(3), loc(Int32(3), setj(I, 3, g.n[3]), T), t)
@@ -820,14 +830,14 @@ function proj_cfl_tiled!(lo, hi, red::RedBuf, slot::Int, unew, uold, x, op::Op{3
     any(ext .<= 0) && return nothing
     nb = cld(ext[1], 32) * cld(ext[2], 8) * cld(ext[3], 4)
     checkcap(red, nb)
-    launch_z4(k_proj_cfl_tiled!, lo, hi, red.ps, red.pm, unew, uold, x, op, dt, bc, t, exit, xf; cap=length(red.ps))
+    launch_z4(k_proj_cfl_tiled!, lo, hi, red.ps, red.pm, unew, uold, x, op, dt, bc, t, exit, xf, Val(is_sm90() ? :na : :def); cap=length(red.ps))
     finish!(red, nb, red.s, red.m, slot)
     return nothing
 end
 
 # Pure-interior single-wave residual kernel with Vzero (4 z-planes per thread).
 function k_resid_src_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ps, ps2, pm, r, x, u,
-                              op::Op{3}, idt)
+                              op::Op{3}, idt, ::Val{PO}, ::Val{PX}) where {PO,PX}
     i = lo[1] + (blockIdx().x - i32) * blockDim().x + threadIdx().x - i32
     j = lo[2] + (blockIdx().y - i32) * blockDim().y + threadIdx().y - i32
     k0 = lo[3] + (blockIdx().z - i32) * Int32(4)
@@ -841,7 +851,10 @@ function k_resid_src_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ps, ps2, p
         while k <= k1
             I = (i, j, k)
             l = lin(g, I)
-            px = Pre(AV(x), op, I, l)
+            px = PX === :def ? Pre(AV(x), op, I, l) :
+                 Pre(I, gload(x, l, Val(PX)),
+                     (gload(x, nbm(g, I, l, 1, op.per), Val(PX)), gload(x, nbm(g, I, l, 2, op.per), Val(PX)), gload(x, nbm(g, I, l, 3, op.per), Val(PX))),
+                     (gload(x, nbp(g, I, l, 1, op.per), Val(PX)), gload(x, nbp(g, I, l, 2, op.per), Val(PX)), gload(x, nbp(g, I, l, 3, op.per), Val(PX))))
             @inbounds begin
                 u1m = u[l];      u1p = u[l + i32]
                 u2m = u[l + c2]; u2p = u[l + sy + c2]
@@ -850,7 +863,7 @@ function k_resid_src_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ps, ps2, p
             end
             du = ((u1p - u1m) + (u2p - u2m)) + (u3p - u3m)
             v = resid_val(withflag(op, flag), I, l, px, du, 0f0, false, idtv)
-            @inbounds r[l] = v
+            gstore!(r, l, v, Val(PO))
             av = abs(v)
             s_sum += v; a_sum += av; m_max = max(m_max, av)
             k += i32
@@ -943,14 +956,16 @@ end
 
 function launch_resid_src_tiled!(b::TPoisson, lo::NTuple{3,Int}, hi::NTuple{3,Int}, r, x, u, op::Op{3}, idt, xf)
     red = b.red
+    sm80 = is_sm80()
+    po = Val(sm80 ? :na : :def); px = Val(sm80 ? :l2 : :def)
     if xf === nothing
-        return launch_z4(k_resid_src_tiled!, lo, hi, red.ps, red.ps2, red.pm, r, x, u, op, idt; cap=length(red.ps))
+        return launch_z4(k_resid_src_tiled!, lo, hi, red.ps, red.ps2, red.pm, r, x, u, op, idt, po, px; cap=length(red.ps))
     end
     nx, ny, nz = hi .- lo .+ 1
     if nx < 3 || ny < 3 || nz < 3
         return launch(k_resid_src!, lo, hi, red.ps, red.ps2, red.pm, r, x, u, u, op, idt, false, xf; cap=length(red.ps))
     end
-    nb1 = launch_z4(k_resid_src_tiled!, lo .+ 1, hi .- 1, red.ps, red.ps2, red.pm, r, x, u, op, idt; cap=length(red.ps))
+    nb1 = launch_z4(k_resid_src_tiled!, lo .+ 1, hi .- 1, red.ps, red.ps2, red.pm, r, x, u, op, idt, po, px; cap=length(red.ps))
     nx2 = nx - 2; ny2 = ny - 2
     strip = (nx * ny >= BIG_PLANE) ? 4 : 1
     v_blk = 8 * strip
@@ -1130,12 +1145,13 @@ function k_restrict_rb_coarse_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, r
 end
 
 # Upfront-load, bitwise-parity Float32 coarse RBGS half sweep (x-paired).
-function k_vgs_s_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, zb, rb, op::Op{3}, k0::Int32)
+function k_vgs_s_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, zb, rb, op::Op{3}, k0::Int32, ::Val{PDL}) where PDL
     Iv, ok = cellidx(lo, hi); ok || return nothing
     g = op.g
     p = (Iv[2] + Iv[3] + k0) & i32
     i = Int32(2) * Iv[1] - i32 - p
     i <= g.n[1] - i32 || return nothing
+    PDL && pdl_wait()
     I = (i, Iv[2], Iv[3]); l = lin(g, I)
     flag = @inbounds op.reg[l]
     rval = @inbounds rb[l]
@@ -1152,12 +1168,14 @@ function k_vgs_s_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, zb, rb, op::Op
         o = withflag(op, flag)
         @inbounds zb[l] = (rval - offdiag_f(o, I, l, pe)) * @inbounds(op.iD[l])
     end
+    PDL && pdl_launch_dependents()
     return nothing
 end
 
 # Paired divergence-free coarse prolongation + first red GS sweep (shares `ϵb` and `cx` per x-pair).
-function k_vprol_red_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, zb, ϵb, cx, gc::Grid{3}, c::Per, rb, op::Op{3})
+function k_vprol_red_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, zb, ϵb, cx, gc::Grid{3}, c::Per, rb, op::Op{3}, ::Val{PDL}) where PDL
     Iv, ok = cellidx(lo, hi); ok || return nothing
+    PDL && pdl_wait()
     g, per = op.g, op.per
     n1 = g.n[1]; iv = Iv[1]; j = Iv[2]; k = Iv[3]
     i_ev = Int32(2) * iv - Int32(2); i_od = i_ev + i32
@@ -1218,12 +1236,14 @@ function k_vprol_red_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, zb, ϵb, c
             @inbounds zb[l_r] = (r_r - offdiag_f(o, I_r, l_r, pe)) * @inbounds(op.iD[l_r])
         end
     end
+    PDL && pdl_launch_dependents()
     return nothing
 end
 
 # Paired divergence-free coarse final black sweep + red copy (reuses `zb[l_r]` in register).
-function k_vblk_coarse_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, xb, zb, rb, op::Op{3})
+function k_vblk_coarse_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, xb, zb, rb, op::Op{3}, ::Val{PDL}) where PDL
     Iv, ok = cellidx(lo, hi); ok || return nothing
+    PDL && pdl_wait()
     g, per = op.g, op.per
     n1 = g.n[1]; iv = Iv[1]; j = Iv[2]; k = Iv[3]
     i_ev = Int32(2) * iv - Int32(2); i_od = i_ev + i32
@@ -1261,6 +1281,7 @@ function k_vblk_coarse_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, xb, zb, 
             @inbounds xb[l_b] = (rb_v - offdiag_f(o, I_b, l_b, pe)) * @inbounds(op.iD[l_b])
         end
     end
+    PDL && pdl_launch_dependents()
     return nothing
 end
 

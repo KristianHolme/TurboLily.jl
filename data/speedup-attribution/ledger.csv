@@ -1,0 +1,20 @@
+item,category,sphere_256,sphere_512,biot_256,biot_512
+"Measure: band-only rewrite (1.5)","alg",0.000,0.000,0.000,0.000
+"Momentum: one fused kernel per phase (2.1)","kern",7.755,58.909,7.728,59.024
+"Domain BCs and pflowBC (2.4, 2.5)","kern",0.252,1.148,0.261,0.927
+"Pressure solved in physical units (1.3)","alg",0.334,2.640,0.327,2.550
+"Residual source kernel","kern",1.532,12.335,1.946,16.654
+"Residual folded into source kernel (1.4, 2.3)","alg",0.646,4.961,NaN,NaN
+"Velocity correction kernel + CFL","kern",-0.009,-1.791,0.208,1.017
+"V-cycles: fused smoother/prolongation kernels (2.3)","kern",2.120,20.151,1.885,17.814
+"Compressed regular-cell stencil (2.2)","kern",2.155,20.606,2.136,20.768
+"Convergence norms inside kernels (2.3)","kern",0.180,1.132,0.182,1.147
+"Other","kern",0.011,0.012,0.004,0.002
+"Host gaps: fewer launches and syncs","host",0.622,0.722,0.645,0.808
+"Host gaps: CUDA graphs (2.3)","host",0.063,0.000,0.101,0.167
+"Vorticity: kernels (2.4)","kern",NaN,NaN,-0.215,1.077
+"Vorticity: layer + fused curl-restrict (1.1)","alg",NaN,NaN,0.692,4.563
+"Vorticity: affected cells vs body box","alg",NaN,NaN,0.075,0.236
+"FMM kernel: split lines, rsqrt / tables, P lanes (2.4, 2.6)","kern",NaN,NaN,4.717,15.075
+"Incremental FMM on Δω","alg",NaN,NaN,0.101,0.177
+"Boundary-only norms and flux fix (1.2)","alg",NaN,NaN,0.368,2.049

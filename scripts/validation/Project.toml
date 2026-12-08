@@ -8,7 +8,7 @@ Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
 Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
-TurboLily = "7c1f7d4e-5b6a-4c2e-9e57-2b1f0a6b7d11"
+TurboLily = "0d8889ea-67b7-4cc4-bd93-434d4fcf3346"
 WaterLily = "ed894a53-35f9-47f1-b17f-85db9237eebd"
 
 [sources]

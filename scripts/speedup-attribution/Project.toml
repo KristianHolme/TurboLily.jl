@@ -6,7 +6,7 @@ JLD2 = "033835bb-8acc-5ee8-8aae-3f567f8a3819"
 KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
 NVTX = "5da4648a-3479-48b8-97b9-01cb529c0a1f"
 StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
-TurboLily = "7c1f7d4e-5b6a-4c2e-9e57-2b1f0a6b7d11"
+TurboLily = "0d8889ea-67b7-4cc4-bd93-434d4fcf3346"
 WaterLily = "ed894a53-35f9-47f1-b17f-85db9237eebd"
 
 [sources]

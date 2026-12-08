@@ -186,8 +186,7 @@ The full runs were done on a GH200 at `a6895d2` (TurboLily on both backends, Wat
 BiotSavartBCs 1.2.0), with the cases of `scripts/validation/cases.jl`, plus seed ensembles (±1e-6
 initial perturbations), a 2× cylinder grid and a symmetric 1/8 TGV subdomain at 64³–256³. The
 report is `papers/validation.pdf` (source `papers/validation.typ`; run and analysis scripts in
-`scripts/validation/`). `papers/` is git-ignored, so the rendered report is not in the
-repository.
+`scripts/validation/`).
 
 - Cylinder Re=100, sphere Re=100 and Re=300: TurboLily equals the reference code to 4 digits
   in C_d and St on both backends, for every seed.

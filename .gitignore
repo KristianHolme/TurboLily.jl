@@ -1,5 +1,9 @@
 Manifest*.toml
 dev/
 _research/
-papers/
+papers/*
+!papers/speedup-attribution.typ
+!papers/speedup-attribution.pdf
+!papers/validation.typ
+!papers/validation.pdf
 review/

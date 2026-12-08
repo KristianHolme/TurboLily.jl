@@ -11,6 +11,7 @@ CUDA-only, Float32 rewrite of the WaterLily time step and the BiotSavartBCs proj
 - `test/mutation/`: mutation testing (`run_mutants.jl` applies each bug in `mutants.toml` to a scratch worktree and runs the suite; `report.jl` summarizes). Never point it at a checkout with work in progress. See `TESTING.md`.
 - `scripts/`: public benchmark, validation, and analysis scripts (`scripts/validation/` for single-run validation, multi-seed ensembles, and symmetric TGV; `scripts/speedup-attribution/` for phase attribution and Roofline capture; `scripts/analysis/` for CPU-only plotting).
 - `data/`: generated CSV/text summaries and reference curves (`data/validation/`, `data/speedup-attribution/`).
+- `papers/`: technical reports (`speedup-attribution.{typ,pdf}`, `validation.{typ,pdf}`; PDFs in Git LFS, generated `papers/figures/` git-ignored).
 - `TESTING.md`: what each test layer shows and cannot show, mutation and validation results, and the test-suite review record.
 - `.github/workflows/CI.yml`: dependency resolution only; hosted runners have no GPU.
 - `examples/`: usage examples.
@@ -54,4 +55,4 @@ After every kernel change, run `test/runtests.jl` against the reference codes.
 - In `dev/` worktrees where the `fork` remote is HTTPS, push using the SSH URL (`git push git@github.com:KristianHolme/<repo>.git <branch>`).
 - Never let two processes append to the same result file on the NFS home (lines get lost); write one file per GPU.
 - Run final A/B timings back to back without CPU-heavy reference tests running.
-- `papers/speedup-attribution.typ` (git-ignored) compares TurboLily against the latest registered WaterLily and BiotSavartBCs releases (no KernelAbstractions-port work).
+- `papers/speedup-attribution.typ` compares TurboLily against the latest registered WaterLily and BiotSavartBCs releases (no KernelAbstractions-port work).

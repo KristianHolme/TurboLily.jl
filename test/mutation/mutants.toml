@@ -1,0 +1,609 @@
+# Mutants for run_mutants.jl: one deliberate, plausible bug each, applied one at a time to a
+# scratch checkout. `old` must occur exactly once in `file` (at commit 43c7e4f, where these were
+# written; re-check with run_mutants.jl after source changes: a mutant whose `old` no longer
+# matches is reported `invalid`). `backend`: which TurboLily backend executes the code
+# (generic, tiled, both, or sm90 = only on sm_90 GPUs, expected to survive elsewhere).
+
+# Mutants for src/flow.jl, src/poisson.jl (generic path), src/measure.jl, src/util.jl.
+# `old` occurs exactly once in `file` (clean copy _research/mutation/wt1).
+# backend: "generic" = runs only with the tiled backend off; "both" = runs on both backends;
+# "tiled" = only with the tiled backend on.
+
+# ---------------------------------------------------------------- momentum (flow.jl)
+
+[[mutant]]
+id = "flow-fluxi-visc-half"
+file = "src/flow.jl"
+backend = "both"
+what = "The interior-face flux `fluxi` (momentum core, slabs' core cells, band/shell faces, tiled y/z fluxes) uses half the viscous flux, as if an averaging factor 0.5 had been copied onto the diffusion term; boundary faces (`flux`, `fluxb`) keep the full term."
+old = '''
+    return uf*λ(up ? fm : fp, up ? b : c, up ? c : b) - ν*(c-b)
+'''
+new = '''
+    return uf*λ(up ? fm : fp, up ? b : c, up ? c : b) - 0.5f0*ν*(c-b)
+'''
+
+[[mutant]]
+id = "flow-fluxb-perwrap"
+file = "src/flow.jl"
+backend = "both"
+what = "In the branch-free x flux `fluxb`, the far upwind value across a periodic x boundary is wrapped with n-3 instead of n-4 cells, an off-by-one in the periodic wrap (only periodic-x cases)."
+old = '''
+    @inbounds fm = u[lb + ci + ((per[j] & lo) ? (nj-Int32(4))*sj : -2sj)]
+'''
+new = '''
+    @inbounds fm = u[lb + ci + ((per[j] & lo) ? (nj-Int32(3))*sj : -2sj)]
+'''
+
+[[mutant]]
+id = "flow-rconv-upper-offbyone"
+file = "src/flow.jl"
+backend = "both"
+what = "In the general (non-core) path of `rconv`, the guard for the j-fluxes uses < instead of <=, so cells at I[j]=n-1 (last interior row, used by slabs and band/shell faces next to the upper boundary) get no j-flux contribution."
+old = '''
+        if I[j] <= g.n[j]-i32
+'''
+new = '''
+        if I[j] < g.n[j]-i32
+'''
+
+[[mutant]]
+id = "flow-shell-grad-sign"
+file = "src/flow.jl"
+backend = "both"
+what = "The shell-face BDIM correction ½Σⱼ μ₁ⱼ(f̃(I+δⱼ)-f̃(I-δⱼ)) is assembled with the shuffled neighbour values swapped (fm-fp), a sign error easy to make when mapping lanes q=2j-1/2j to ±δⱼ."
+old = '''
+            μj != 0 && (m += μj*(fp-fm))
+'''
+new = '''
+            μj != 0 && (m += μj*(fm-fp))
+'''
+
+[[mutant]]
+id = "flow-band-corr-u0"
+file = "src/flow.jl"
+backend = "both"
+what = "On band faces (μ₀≠1, μ₁=0) the corrector averages with u⁰ instead of the predicted velocity uin, a wrong-array mix-up between the two arguments of the corrector average."
+old = '''
+    @inbounds out[li] = corr ? T(0.5)*(uin[li] + v) : v
+    return nothing
+end
+# Shell faces (μ₁≠0)'''
+new = '''
+    @inbounds out[li] = corr ? T(0.5)*(u0[li] + v) : v
+    return nothing
+end
+# Shell faces (μ₁≠0)'''
+
+[[mutant]]
+id = "flow-bc-upper-tangential-dirichlet"
+file = "src/flow.jl"
+backend = "both"
+what = "`k_bc!` sets the upper tangential ghost to the boundary value only, dropping the zero-gradient term a[n-1]-bc(n-1) (the lower ghost keeps it), so the upper walls/outlet act as Dirichlet for tangential velocity."
+old = '''
+            @inbounds a[ln+ci] = bc(i, loc(i,setj(I,j,nj),T), t) + a[ln-sj+ci] - bc(i, loc(i,setj(I,j,nj-1),T), t)
+'''
+new = '''
+            @inbounds a[ln+ci] = bc(i, loc(i,setj(I,j,nj),T), t)
+'''
+
+[[mutant]]
+id = "flow-exitfix-sign"
+file = "src/flow.jl"
+backend = "both"
+what = "The convective exit's mass-flux correction is added instead of subtracted (`+= fix`), so the exit plane drifts away from the inlet flux instead of matching it (exitBC cases only)."
+old = '''
+    @inbounds u[lin(g, I)] -= fix
+'''
+new = '''
+    @inbounds u[lin(g, I)] += fix
+'''
+
+[[mutant]]
+id = "flow-corrector-no-copyexit"
+file = "src/flow.jl"
+backend = "both"
+what = "The corrector forgets `copy_exit!` before swapping `f` into `u`, so the exit-plane u₁ ghost (not written by BC! with exitBC) is a stale value from the scratch buffer (exitBC cases; on tiled only when the speculative half-step is not taken)."
+old = '''
+        mom_update!(a, a.f, a.u, t₁, true)
+        copy_exit!(a, a.f, a.u)
+        a.u, a.f = a.f, a.u
+'''
+new = '''
+        mom_update!(a, a.f, a.u, t₁, true)
+        a.u, a.f = a.f, a.u
+'''
+
+[[mutant]]
+id = "flow-predictor-time"
+file = "src/flow.jl"
+backend = "both"
+what = "The predictor evaluates the acceleration g+∂ₜU at t₁ instead of t₀ (start of the step), a time-level slip that only matters for time-dependent uBC or g."
+old = '''
+        mom_update!(a, a.u, a.u⁰, t₀, false)
+'''
+new = '''
+        mom_update!(a, a.u, a.u⁰, t₁, false)
+'''
+
+# ---------------------------------------------------------------- projection / BC / CFL (poisson.jl)
+
+[[mutant]]
+id = "pois-xfaces-exit-ignored"
+file = "src/poisson.jl"
+backend = "both"
+what = "`xfaces!` writes the inlet-style boundary value on the exit face even when exitBC is on (dropped `f.exit ||` guard), overwriting the convective exit velocity after the projection."
+old = '''
+                f.exit || (@inbounds u[l+i32+ci] = bc(i, loc(i,In,T), t))
+'''
+new = '''
+                (@inbounds u[l+i32+ci] = bc(i, loc(i,In,T), t))
+'''
+
+[[mutant]]
+id = "pois-projcfl-lower-face"
+file = "src/poisson.jl"
+backend = "both"
+what = "`k_proj_cfl!` uses the projected value instead of the BC value on the lower domain face for the CFL flux, i.e. the CFL sees the face before BC! resets it (runs on generic, and on tiled unless the GPU is sm_90+)."
+old = '''
+            lw = (bc !== nothing && (Ii == Int32(2)) & !per[i]) ? bc(i, loc(i, I, T), t) : v
+'''
+new = '''
+            lw = v
+'''
+
+# ---------------------------------------------------------------- multigrid (poisson.jl)
+
+[[mutant]]
+id = "pois-bottom-smooth-range"
+file = "src/poisson.jl"
+backend = "both"
+what = "In the single-block bottom solver `b_smooth!`, the red-black pair extent along the last direction is one pair short (cld(n,2)-2), so the top interior row of every bottom level is never smoothed."
+old = '''
+    e = ntuple(d-> d == D ? cld(g.n[d], Int32(2)) - i32 : g.n[d] - Int32(2), Val(D))
+'''
+new = '''
+    e = ntuple(d-> d == D ? cld(g.n[d], Int32(2)) - Int32(2) : g.n[d] - Int32(2), Val(D))
+'''
+
+[[mutant]]
+id = "pois-restrict-half"
+file = "src/poisson.jl"
+backend = "both"
+what = "`restrict_cell!` (k_restrict! and the bottom solver's restriction) writes half the 2ᵈ-block sum instead of the plain sum WaterLily uses, a wrong restriction weight that weakens the coarse correction."
+old = '''
+    @inbounds rc[lin(gc, I)] = s
+    return nothing
+'''
+new = '''
+    @inbounds rc[lin(gc, I)] = 0.5f0*s
+    return nothing
+'''
+
+[[mutant]]
+id = "pois-fusedR-no-zero-cx"
+file = "src/poisson.jl"
+backend = "both"
+what = "The restriction fused into the fine Jacobi kernel no longer zeroes the coarse solution, so the coarse level starts from the previous cycle's correction (V-cycle without the k_vrb path: odd periodic levels or one-level solvers)."
+old = '''
+        @inbounds fr.cx[lc] = 0f0
+'''
+new = '''
+        @inbounds fr.rc[lc] = s
+'''
+
+[[mutant]]
+id = "pois-prol-wrap"
+file = "src/poisson.jl"
+backend = "both"
+what = "`wrapI` maps the lower periodic ghost index 1 to n-2 instead of n-1, so the prolongation neighbour across a periodic boundary reads the wrong coarse cell (prol_cell!: non-vrb V-cycle and bottom solver)."
+old = '''
+        (per[d] && I[d]==i32) ? g.n[d]-i32 : (per[d] && I[d]==g.n[d]) ? Int32(2) : I[d]
+'''
+new = '''
+        (per[d] && I[d]==i32) ? g.n[d]-Int32(2) : (per[d] && I[d]==g.n[d]) ? Int32(2) : I[d]
+'''
+
+[[mutant]]
+id = "pois-fixr-all-rows"
+file = "src/poisson.jl"
+backend = "both"
+what = "In 3D `k_fix_r!`, the mean-residual correction r-s is applied to every cell, including unsolved rows (iD=0) that must stay 0, i.e. the residual fix is applied to the wrong rows."
+old = '''
+            l = lin(op.g, (i, j, k))
+            v = getiD(op, l) == 0 ? 0f0 : @inbounds(r[l]) - @inbounds(fixd[1])
+'''
+new = '''
+            l = lin(op.g, (i, j, k))
+            v = @inbounds(r[l]) - @inbounds(fixd[1])
+'''
+
+[[mutant]]
+id = "pois-converge-or"
+file = "src/poisson.jl"
+backend = "both"
+what = "`solve!` stops when either the L1 or the L∞ residual test passes (|| instead of &&), so solves can end before the max-norm tolerance is met."
+old = '''
+        (rnew < r₁tol && r∞ < r∞tol) && break
+'''
+new = '''
+        (rnew < r₁tol || r∞ < r∞tol) && break
+'''
+
+[[mutant]]
+id = "pois-omega-stale-r1"
+file = "src/poisson.jl"
+backend = "both"
+what = "`k_omega!` no longer stores the new Σ|r|, so from the second iteration on the ω rule compares against the stale initial value 1 instead of the previous residual."
+old = '''
+    @inbounds ωd[2] = rnew
+'''
+new = '''
+    @inbounds ωd[1] = @inbounds(ωd[1])
+'''
+
+[[mutant]]
+id = "pois-vrb-drop-last-sweep"
+file = "src/poisson.jl"
+backend = "generic"
+what = "Inverted flag on the last level-1 red half sweep of the generic V(1_RBGS,2_RBGS) cycle: TPoisson solves skip it (ϵr one sweep behind ϵb) and Biot-Savart (exclb) solves do it."
+old = '''
+        !exclb && launch(k_vgs_sp!, slo, shi, p.ϵr, p.ϵb, p.rr, p.regr, top.op, gb, Int32(2))
+'''
+new = '''
+        exclb && launch(k_vgs_sp!, slo, shi, p.ϵr, p.ϵb, p.rr, p.regr, top.op, gb, Int32(2))
+'''
+
+[[mutant]]
+id = "pois-restrict-rb-parity-3d"
+file = "src/poisson.jl"
+backend = "generic"
+what = "The 3D split red/black restriction `k_restrict_rb_sp!` sums -offdiag(ϵb) over the black cells (iseven) instead of the red ones, a wrong red-black parity (3D tiled uses its own restriction kernel; 2D branch untouched)."
+old = '''
+            if isodd(i + j + k)
+                iv = i >> 1; q = i & i32
+'''
+new = '''
+            if iseven(i + j + k)
+                iv = i >> 1; q = i & i32
+'''
+
+[[mutant]]
+id = "pois-incr-dz-coarse-delta"
+file = "src/poisson.jl"
+backend = "both"
+what = "In the 3D level-1 update `k_incr_dz_sp2!` (x-coarsened branch), the black cell takes the coarse x-neighbour delta of the wrong parity (dx_od for even x), so A·prol(cx) is wrong on black cells."
+old = '''
+                                           (qb == Int32(0) ? dx_ev : dx_od, d2m_p, d3m_p), (0f0, d2p_p, d3p_p),
+'''
+new = '''
+                                           (qb == Int32(0) ? dx_od : dx_ev, d2m_p, d3m_p), (0f0, d2p_p, d3p_p),
+'''
+
+# ---------------------------------------------------------------- measure / level update (measure.jl)
+
+[[mutant]]
+id = "meas-diag-delta-nsd"
+file = "src/measure.jl"
+backend = "both"
+what = "`k_diag_delta!` adds the new count of solved rows in the dirty box instead of the change (missing `- old_nz`), so nsd (divisor of the mean-residual fix) grows on every remeasure."
+old = '''
+        dc = (iszero(s) ? 0f0 : 1f0) - old_nz
+'''
+new = '''
+        dc = (iszero(s) ? 0f0 : 1f0)
+'''
+
+[[mutant]]
+id = "meas-near-prev-stale"
+file = "src/measure.jl"
+backend = "both"
+what = "`k_measure!` records the new near/outside/inside state only for cells away from the body, so cells that enter the band are never marked near and are not reset (μ₀, μ₁, V stay stale) when the body moves away again."
+old = '''
+    (ok & (state != prev)) && (@inbounds near_prev[l] = state)
+'''
+new = '''
+    (ok & !near & (state != prev)) && (@inbounds near_prev[l] = state)
+'''
+
+[[mutant]]
+id = "meas-diag-pad"
+file = "src/measure.jl"
+backend = "both"
+what = "After body motion, the diagonal update box is not padded by one cell at the low side, so cells just below the dirty box (whose upper face L changed) keep a stale D/iD/regular flag."
+old = '''
+            diag_lo, diag_hi = update_box(dlo, dhi, g, p.per, 1, 0)
+'''
+new = '''
+            diag_lo, diag_hi = update_box(dlo, dhi, g, p.per, 0, 0)
+'''
+
+# ---------------------------------------------------------------- util.jl
+
+[[mutant]]
+id = "util-nbp-wrap"
+file = "src/util.jl"
+backend = "both"
+what = "`nbp` wraps the upper periodic neighbour of cell n-1 by n-2 cells instead of n-3, reading ghost index 1 instead of interior cell 2 (all Poisson stencils in periodic directions)."
+old = '''
+@inline nbp(g::Grid, I, l, j, per) = (per[j] && I[j]==g.n[j]-i32) ? l - (g.n[j]-Int32(3))*g.s[j] : l + g.s[j]
+'''
+new = '''
+@inline nbp(g::Grid, I, l, j, per) = (per[j] && I[j]==g.n[j]-i32) ? l - (g.n[j]-Int32(2))*g.s[j] : l + g.s[j]
+'''
+
+[[mutant]]
+id = "util-finish2-drop-last"
+file = "src/util.jl"
+backend = "both"
+what = "The second level of the two-level reduction (`k_finish2!`) uses i < nq, dropping the last first-level partial; only reductions over more than 16384 blocks take this path."
+old = '''
+    s = i <= nq ? @inbounds(qs[i]) : 0.0; m = i <= nq ? @inbounds(qm[i]) : 0f0
+'''
+new = '''
+    s = i < nq ? @inbounds(qs[i]) : 0.0; m = i < nq ? @inbounds(qm[i]) : 0f0
+'''
+
+# Mutants for src/tiled/{mom,poisson,biot}_tiled.jl and src/biot.jl (clean copy wt1 @ 43c7e4f).
+# backend: which TILED_BACKEND executes the mutated code (generic, tiled, both, sm90 = only on sm_90 GPUs).
+
+[[mutant]]
+id = "tmom-sync-race"
+file = "src/tiled/mom_tiled.jl"
+backend = "tiled"
+what = "Drops the barrier after the y-flux / sh_u3p1 writes in interior blocks: warp ty reads sh_fy[.., ty+1, slot] and sh_u3p1 written by other warps, and fast warps overwrite sh_u for the next z while slow warps still read it (real race; looks redundant because of the 2-slot buffers)."
+old = '''
+                end
+            end
+            sync_threads()
+        else
+'''
+new = '''
+                end
+            end
+        else
+'''
+
+[[mutant]]
+id = "tmom-u3p1-ym"
+file = "src/tiled/mom_tiled.jl"
+backend = "tiled"
+what = "Off-by-one in the 2-slot sh_u3p1 tile row: the y-face z-advecting velocity for component 2 reads the thread's own u3(z+1) instead of the y-1 neighbour's."
+old = '''
+u3_p1_ym = SH_U3 ? sh_u3p1[tx, ty, slot] : uin[l + sz - sy + c3]'''
+new = '''
+u3_p1_ym = SH_U3 ? sh_u3p1[tx, ty + i32, slot] : uin[l + sz - sy + c3]'''
+
+[[mutant]]
+id = "tmom-fy3-zavg"
+file = "src/tiled/mom_tiled.jl"
+backend = "tiled"
+what = "The y-face advecting velocity of the w component averages u2 over z with the wrong z neighbour (z+1 register instead of z-1)."
+old = '''
+uf3 = (sh_u[sx, syt, 2] + u2_m1) * T(0.5)'''
+new = '''
+uf3 = (sh_u[sx, syt, 2] + u2_p1) * T(0.5)'''
+
+[[mutant]]
+id = "tmom-halo-row"
+file = "src/tiled/mom_tiled.jl"
+backend = "tiled"
+what = "Off-by-one in the perimeter halo map: the third halo row lands on SMEM row 10 (duplicating the ty=8 register row) and row 11 (y+1 of ty=8, used by the top y-face flux when upwinding from above) is never written."
+old = '''
+ly = row == Int32(2) ? Int32(10) : row'''
+new = '''
+ly = row == Int32(2) ? Int32(9) : row'''
+
+[[mutant]]
+id = "tpois-sp2x-perwrap"
+file = "src/tiled/poisson_tiled.jl"
+backend = "tiled"
+what = "Wrong periodic x wrap in the Float16x2 RBGS half sweep: the x- neighbour of the first cell reads split column 1 instead of the last column nx_half (only the fully periodic TGV case has periodic x on this path)."
+old = '''
+        if iv2 == i32
+            Float32(@inbounds inc[split_lin(gb, nx_half, j, k)])
+'''
+new = '''
+        if iv2 == i32
+            Float32(@inbounds inc[split_lin(gb, i32, j, k)])
+'''
+
+[[mutant]]
+id = "tpois-vgs-s-parity"
+file = "src/tiled/poisson_tiled.jl"
+backend = "tiled"
+what = "Red-black parity flipped in the coarse-level Float32 GS half sweep: every k0 sweep updates the other colour, so the coarse smoother order (red/black after prolongation, coarsest 2,1,2,1) is inverted."
+old = '''
+    p = (Iv[2] + Iv[3] + k0) & i32
+'''
+new = '''
+    p = (Iv[2] + Iv[3] + k0 + i32) & i32
+'''
+
+[[mutant]]
+id = "tpois-restrict-xface"
+file = "src/tiled/poisson_tiled.jl"
+backend = "tiled"
+what = "Wrong x face in the 16-load coarse restriction: red cell J10's x- neighbour (outside the 2x2x2 block) is replaced by its x+ neighbour b10 (inside, double counted)."
+old = '''
+ex_10  = @inbounds ϵ[lJ10 + xm_w]'''
+new = '''
+ex_10  = @inbounds ϵ[lJ10 + xp_w]'''
+
+[[mutant]]
+id = "tpois-prol-dx-sign"
+file = "src/tiled/poisson_tiled.jl"
+backend = "tiled"
+what = "Sign error in the vectorized level-1 prolongation: the x- coarse difference of the second fine pair (cx(ic0) - cx(ic1)) is negated, so A*(P c) and the smoothed residual are wrong on half the even cells."
+old = '''
+dx_ev1 = cc0 - cc1'''
+new = '''
+dx_ev1 = cc1 - cc0'''
+
+[[mutant]]
+id = "tpois-resid-biot-edge"
+file = "src/tiled/poisson_tiled.jl"
+backend = "tiled"
+what = "The non-boundary norms of the moving-body Biot residual kernel forget the upper y face in edge_xy, so those boundary cells are counted twice in r1/rinf (stopping criterion only)."
+old = '''
+        edge_xy = (i == Int32(2)) | (i == g.n[1] - i32) | (j == Int32(2)) | (j == g.n[2] - i32)
+        k = k0
+'''
+new = '''
+        edge_xy = (i == Int32(2)) | (i == g.n[1] - i32) | (j == Int32(2))
+        k = k0
+'''
+
+[[mutant]]
+id = "tpois-incr-proj-x3m"
+file = "src/tiled/poisson_tiled.jl"
+backend = "tiled"
+what = "Copy-paste axis error in the speculative 1-cycle update+projection: the z pressure gradient uses the y- neighbour of p (only reached once a solve streak of 3 single-V-cycle solves enables the spec path)."
+old = '''
+x3m = @inbounds xin[nbm(g, I, l, 3, per)]'''
+new = '''
+x3m = @inbounds xin[nbm(g, I, l, 2, per)]'''
+
+[[mutant]]
+id = "biot-reflect-off"
+file = "src/biot.jl"
+backend = "both"
+what = "Off-by-one in the 3D symmetry image across a lower face: images land at 2-T (one cell too deep) instead of 3-T (4-T for the normal face velocity)."
+old = '''
+    Tj = j == i32 ? T[1] : j == Int32(2) ? T[2] : T[3]
+    lo = Int32(3) + ((i == j) & (Tj > i32) ? i32 : Int32(0))
+'''
+new = '''
+    Tj = j == i32 ? T[1] : j == Int32(2) ? T[2] : T[3]
+    lo = Int32(2) + ((i == j) & (Tj > i32) ? i32 : Int32(0))
+'''
+
+[[mutant]]
+id = "biot-reflect-sign-2d"
+file = "src/biot.jl"
+backend = "both"
+what = "Symmetry image sign error in 2D: the normal velocity is not flipped across the symmetry plane (image vortices of the wrong parity; control-like)."
+old = '''
+    return (r1, r2), i == j ? -1f0 : 1f0
+'''
+new = '''
+    return (r1, r2), 1f0
+'''
+
+[[mutant]]
+id = "biot-pstep-edge"
+file = "src/biot.jl"
+backend = "both"
+what = "Off-by-one in the coarse-to-fine bilinear projection: at the last interior coarse cell the odd-index step is not clamped and reads the coarse ghost cell."
+old = '''
+((Ij >> i32) == sel(gc.n, j) - Int32(2) ? Int32(0) : i32)'''
+new = '''
+((Ij >> i32) == sel(gc.n, j) - i32 ? Int32(0) : i32)'''
+
+[[mutant]]
+id = "biot-restrict-edge"
+file = "src/biot.jl"
+backend = "generic"
+what = "Off-by-one in the boundary fallback of the 3D level-2 curl restriction: fine cells at n-2 are dropped from the 2x2x2 sum near the upper domain faces."
+old = '''
+inb &= (J[d] >= Int32(3)) & (J[d] <= g.n[d] - Int32(2))'''
+new = '''
+inb &= (J[d] >= Int32(3)) & (J[d] <= g.n[d] - Int32(3))'''
+
+[[mutant]]
+id = "biot-fixflux-sign"
+file = "src/biot.jl"
+backend = "both"
+what = "Sign error in the global boundary flux fix: the velocity correction doubles the net flux imbalance instead of removing it, while the residual is updated as if it were removed."
+old = '''
+    @inbounds u[lu] += fix*(lower ? 1f0 : -1f0)
+'''
+new = '''
+    @inbounds u[lu] += fix*(lower ? -1f0 : 1f0)
+'''
+
+[[mutant]]
+id = "biot-near-images"
+file = "src/biot.jl"
+backend = "both"
+what = "Wrong target list for the outer Biot update: the near-target scan stops one image subset short (no images for one symmetry plane, no double image for two), so targets whose images see the body box keep stale sums."
+old = '''
+@unroll for m in i32:Int32(2^K - 1)'''
+new = '''
+@unroll for m in i32:Int32(2^K - 2)'''
+
+[[mutant]]
+id = "biot-box-coarse"
+file = "src/biot.jl"
+backend = "both"
+what = "Stale body box on coarse levels: the upper corner maps to (hi+1)/2 instead of (hi+2)/2, so for even hi the coarse box misses the last coarse cell and its vorticity is not refreshed after p changes or the body moves."
+old = '''
+(map(i->(i+2)÷2, lo), map(i->(i+2)÷2, hi))'''
+new = '''
+(map(i->(i+2)÷2, lo), map(i->(i+1)÷2, hi))'''
+
+[[mutant]]
+id = "tbiot-tile-rows"
+file = "src/tiled/biot_tiled.jl"
+backend = "tiled"
+what = "Off-by-one in the 40x24 SMEM source tile fill (loop bound 920 instead of 960): the last source row is never loaded and holds stale (or, for dn=1, uninitialized) vorticity."
+old = '''
+while idx < Int32(960)'''
+new = '''
+while idx < Int32(920)'''
+
+[[mutant]]
+id = "tbiot-sync-race"
+file = "src/tiled/biot_tiled.jl"
+backend = "tiled"
+what = "Missing barrier at the end of each dn plane in the unified face FMM: fast threads overwrite wa_s/wb_s/Wa_s/Wb_s for the next plane while others still accumulate the current one."
+old = '''
+        sync_threads()
+    end
+
+    qa = qa0'''
+new = '''
+    end
+
+    qa = qa0'''
+
+[[mutant]]
+id = "tbiot-hole-hi"
+file = "src/tiled/biot_tiled.jl"
+backend = "tiled"
+what = "Hole in the precomputed coarse-level kernel tables one plane too thin along the face normal (Ti+1 instead of Ti+2): on lower faces the source plane at Ti+2 is summed on both the fine and the coarse level."
+old = '''
+(si <= min(Ti + 2, n[i] - 1))'''
+new = '''
+(si <= min(Ti + 1, n[i] - 1))'''
+
+[[mutant]]
+id = "tbiot-uc-grad"
+file = "src/tiled/biot_tiled.jl"
+backend = "tiled"
+what = "Wrong face in the projected-velocity accessor of the tiled level-2 curl restriction: u - dt*L*(p[l+s] - p[l]) uses the upper instead of the lower pressure difference."
+old = '''
+@inbounds return u[l + ca] - dtv * L * (p[l] - p[l - sa])'''
+new = '''
+@inbounds return u[l + ca] - dtv * L * (p[l + sa] - p[l])'''
+
+[[mutant]]
+id = "sm90-vgs4x-xm2"
+file = "src/tiled/poisson_tiled.jl"
+backend = "sm90"
+what = "Float16x4 RBGS half sweep (only selected on sm_90 or periodic x with >=256 cells): the x- neighbour of the third packed cell uses the wrong lane value for both parities."
+old = '''
+xm_2 = q == Int32(0) ? c1_f : c2_f'''
+new = '''
+xm_2 = q == Int32(0) ? c2_f : c1_f'''
+
+[[mutant]]
+id = "sm90-projcfl-L"
+file = "src/tiled/poisson_tiled.jl"
+backend = "sm90"
+what = "Z-ring projection+CFL kernel (sm_90 only): the y velocity is projected with the x-face coefficient L1 instead of L2 (differs only at the body)."
+old = '''
+v2_c = u2_c - dt * L2c * (x_c - ym_x)'''
+new = '''
+v2_c = u2_c - dt * L1c * (x_c - ym_x)'''
+

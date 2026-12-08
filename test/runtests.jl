@@ -199,6 +199,14 @@ end
                                 symmetry=(-2,), body=pulsing(SA_F32[32,0], sd)), true)]
         check(name, compare(mk, 5; remeasure=rem); tolp=1e-2)
     end
+    # The outer update's image targets (3D, two symmetry planes, moving body). At the default
+    # tol=1e-4 the two codes' pressures differ by up to 6e-2 on this thin plate (their solvers
+    # stop at different points); at tol=1e-5 by 5e-5, so the check runs there, tighter.
+    plate(w) = bctor(w)((64,32,32), (1,0,0), 16f0; ν=2*16f0/500, T, symmetry=(-2,-3),
+        body=AutoBody(((x,y,z),t)->hypot(x-16f0, y-min(y,14f0), z-min(z,14f0))-2f0,
+                      (x,t)->x - SA[3f0*sin(0.2f0*t), 0f0, 0f0]))
+    check("3D moving plate, two symmetry planes (tol=1e-5)",
+          compare(plate, 5; remeasure=true, poisson_kwargs=(; tol=1f-5, itmx=64)); tolu=1e-4, tolp=1e-3)
     for_backends("tight tolerance Biot-Savart divergence (tol=1e-5)") do
         b = bsphere(:turbo)
         sim_step!(b; remeasure=false, poisson_kwargs=(; tol=1f-5))
@@ -244,7 +252,10 @@ end
             body=AutoBody((x,t)->√sum(abs2, x .- SA[32f0,32f0])-6f0)), 5, false),
         ("3D sphere periodic z + exitBC", w->sphere(w; perdir=(3,), exitBC=true), 5, false),
         ("3D sphere 64³, fused Gauss-Seidel pair", w->sphere(w; n=64, m=64, R=10f0), 3, false),
-        ("3D Taylor-Green vortex", tgv, 5, false)]
+        ("3D Taylor-Green vortex", tgv, 5, false),
+        # `BIG_PLANE` x-y planes: the only case that runs the tiled shared-memory momentum core
+        ("3D sphere, large x-y planes", w->ctor(w)((256,192,16), (1,0,0), 6f0; ν=0.02, T,
+            body=AutoBody((x,t)->√sum(abs2,x .- SA[64f0,96f0,8f0])-6f0)), 5, false)]
         for_backends(name) do
             (u1, p1), (u2, p2) = rerun(mk, nstep, rem), rerun(mk, nstep, rem)
             @test u1 == u2
@@ -430,6 +441,68 @@ end
                     @test 0 < sum(b.nnear) < sum(length, b.tar)
                 end
             end
+        end
+    end
+end
+
+@testset "Pressure operator after body motion equals a fresh measure" begin
+    # `measure!` updates the flow and the operator only inside the box the body swept
+    # (`DirtyBox`). After every step, μ₀ and each level's L, D, iD mask and regular flags must
+    # equal those of a simulation built from scratch with the body at that time. L is compared
+    # on the faces the solver reads (`udiff`): a fresh build also restricts L into the
+    # tangential ghost faces of the coarse levels, the incremental update leaves them.
+    shifted(b::AutoBody, t0) = AutoBody((x,t)->b.sdf(x, t+t0), (x,t)->b.map(x, t+t0))
+    isclose(a, b) = maxdiff(a, b) <= 1f-4
+    function ops_equal(a, b)
+        ok = isclose(a.flow.μ₀, b.flow.μ₀) && Array(a.pois.nsd)[1] == Array(b.pois.nsd)[1]
+        for (x, y) in zip(a.pois.levels, b.pois.levels)
+            ok &= udiff(x.op.L, y.op.L) <= 1f-4 && isclose(x.op.Dg, y.op.Dg) &&
+                  Array(x.op.reg) == Array(y.op.reg) && (Array(x.op.iD) .== 0) == (Array(y.op.iD) .== 0)
+        end
+        return ok
+    end
+    sph(x, t) = √sum(abs2, x) - 6f0
+    for (name, mk, body, nstep) in [
+        ("2D oscillating body", b->TurboLily.Simulation((96,48),(1,0),6f0; ν=0.03f0, T, body=b),
+            AutoBody((x,t)->√sum(abs2,x)-6f0, (x,t)->x - SA[48f0, 24f0 + 3f0*sin(0.2f0*t)]), 10),
+        ("2D deforming body on wall", b->TurboLily.Simulation((64,32),(0,0),2Rd; ν=2Rd/250, T, body=b),
+            AutoBody((x,t)->√(x'*x)-Rd, (x,t)->(x .- SA_F32[32,0])/sd(t)), 16),
+        ("3D moving sphere", b->TurboLily.Simulation((64,48,48),(1,0,0),6f0; ν=0.02f0, T, body=b),
+            AutoBody(sph, (x,t)->x - SA[24f0, 24f0 + 4f0*sin(0.2f0*t), 24f0]), 10)]
+        for_backends(name) do
+            sim = mk(body)
+            ok = true
+            for _ in 1:nstep
+                sim_step!(sim; remeasure=true)
+                ok &= ops_equal(sim, mk(shifted(body, WaterLily.time(sim.flow))))
+            end
+            @test ok
+        end
+    end
+end
+
+@testset "Reductions agree with a CPU sum for every partial count" begin
+    # `finish!` and its variants reduce up to 16384 block partials in one block and more in two
+    # levels (grids above about 4M cells, which no simulation test reaches).
+    for nb in (1, 777, 16384, 16385, 70001)
+        b = TurboLily.RedBuf(nb)
+        ps, ps2, pm = rand(T, nb), rand(T, nb), rand(T, nb)
+        copyto!(b.ps, ps); copyto!(b.ps2, ps2); copyto!(b.pm, pm)
+        s1, s2 = sum(Float64, ps), sum(Float64, ps2)
+        TurboLily.finish!(b, nb, b.s, b.m, 1)
+        TurboLily.finish2!(b, nb, b.s, b.m, 2, 3)
+        TurboLily.finish_sm2!(b, nb, b.s, b.m, 4, 5)
+        TurboLily.fetch!(b)
+        g(k) = TurboLily.getsum(b, k); m(k) = TurboLily.getmax(b, k)
+        @testset "$nb partials" begin
+            @test g(1) ≈ s1 rtol=1e-12
+            @test m(1) == maximum(pm)
+            @test g(2) ≈ s1 rtol=1e-12
+            @test g(3) ≈ s2 rtol=1e-12
+            @test m(3) == maximum(pm)
+            @test g(4) ≈ s1 rtol=1e-12
+            @test m(4) == maximum(pm)
+            @test m(5) == maximum(ps2)
         end
     end
 end

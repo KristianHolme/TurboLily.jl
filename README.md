@@ -378,6 +378,11 @@ The tests need a CUDA GPU; CI only checks that the dependencies resolve.
 julia --project -e 'using Pkg; Pkg.test()'
 ```
 
+Each comparison runs on both backends (`:generic` and `:tiled`, forced on any GPU);
+`TURBOLILY_TEST_BACKENDS=generic` limits it. `TESTING.md` describes every test layer, the
+mutation testing (`test/mutation/`) that measures which bugs the suite catches, and the long
+physical validation runs (`validation/`) with their results.
+
 At the default solver tolerance (`tol=2e-3`) TurboLily's multigrid and WaterLily's stop at
 different iterates, so the default comparisons only require agreement to O(tol). The optional
 long tests (`test/long_tests.jl`) run every comparison case for more steps at `tol=1e-5`. Each

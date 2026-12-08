@@ -52,6 +52,7 @@ After every kernel change, run `test/runtests.jl` against the reference codes.
 
 ## Workflow and benchmarking
 
+- Commit and push to `origin/main` after each meaningful piece of work (after tests pass for code changes); ask before adding or updating large/binary files (datasets, figures, PDFs, LFS objects).
 - In `dev/` worktrees where the `fork` remote is HTTPS, push using the SSH URL (`git push git@github.com:KristianHolme/<repo>.git <branch>`).
 - Never let two processes append to the same result file on the NFS home (lines get lost); write one file per GPU.
 - Run final A/B timings back to back without CPU-heavy reference tests running.

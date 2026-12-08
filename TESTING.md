@@ -13,9 +13,9 @@ test-suite review of 2026-12-07 that added the mutation testing and the physical
 | long tests | `test/long_tests.jl` | after solver changes (~5 min on a 2080 Ti per backend) | agreement to 1e-4 at `tol=1e-5` over 6–40 steps, scaled by how much the case amplifies a 1e-6 perturbation | long-time statistics |
 | WaterLily suite | `test/waterlily_suite.jl`, `test/waterlily/` | with `runtests.jl` | WaterLily's own analytic checks pass on `TurboLily.Simulation` | — |
 | mutation testing | `test/mutation/` | after larger test or kernel changes (hours) | which plausible bugs the suite above catches, and where it is blind | bugs unlike the mutants |
-| physical validation | `validation/` | before releases and after numerical changes (hours) | drag, lift, shedding frequency and TGV energy decay over long runs at realistic grids, against WaterLily / BiotSavartBCs on the same GPU and against published values | correctness of configurations it does not run |
+| physical validation | `scripts/validation/` | before releases and after numerical changes (hours) | drag, lift, shedding frequency and TGV energy decay over long runs at realistic grids, against WaterLily / BiotSavartBCs on the same GPU and against published values | correctness of configurations it does not run |
 
-Run commands are in `README.md` (Tests), `validation/README.md`, and below.
+Run commands are in `README.md` (Tests), `scripts/validation/README.md`, and below.
 
 ## Mutation testing
 
@@ -50,10 +50,10 @@ Results: see "Mutation results" below.
 
 ## Physical validation
 
-`validation/` runs long simulations and compares statistics, see `validation/README.md`: a 2D
+`scripts/validation/` runs long simulations and compares statistics, see `scripts/validation/README.md`: a 2D
 cylinder at Re=100, a sphere at Re=100, 300 and 3700 (plain domain and tight Biot-Savart domain),
 and the Taylor-Green vortex at Re=1600. Every case runs on TurboLily (both backends) and on the
-reference code on the same GPU; `validation/analyze.jl` writes `summary.md` with pass/fail
+reference code on the same GPU; `scripts/validation/analyze.jl` writes `summary.md` with pass/fail
 checks of TurboLily against the reference and the published values, and Makie plots for visual
 inspection.
 
@@ -183,10 +183,10 @@ background command and check `pgrep` instead of waiting on it.
 ### Validation results
 
 The full runs were done on a GH200 at `a6895d2` (TurboLily on both backends, WaterLily 1.12.0,
-BiotSavartBCs 1.2.0), with the cases of `validation/cases.jl`, plus seed ensembles (±1e-6
+BiotSavartBCs 1.2.0), with the cases of `scripts/validation/cases.jl`, plus seed ensembles (±1e-6
 initial perturbations), a 2× cylinder grid and a symmetric 1/8 TGV subdomain at 64³–256³. The
 report is `papers/validation.pdf` (source `papers/validation.typ`; run and analysis scripts in
-`_research/validation_paper/`). Both folders are git-ignored, so the report is not in the
+`scripts/validation/`). `papers/` is git-ignored, so the rendered report is not in the
 repository.
 
 - Cylinder Re=100, sphere Re=100 and Re=300: TurboLily equals the reference code to 4 digits
@@ -201,7 +201,7 @@ repository.
   sphere at Re=100 gives C_d 0.92 (plain box) and 0.89 (Biot-Savart) against about 1.09 at
   D=32, and the cylinder St 0.181 at D=48 (0.177 at D=96) against 0.165.
 
-Before that, smoke runs of `validation/run_all.sh` on an A10 (`_research/validation/smoke/`,
-short end times) checked that the `validation/` pipeline runs end to end; all its checks passed.
-`validation/analyze.jl` stays the quick check for one GPU; the report's analysis
+Before that, smoke runs of `scripts/validation/run_all.sh` on an A10 (`_research/validation/smoke/`,
+short end times) checked that the `scripts/validation/` pipeline runs end to end; all its checks passed.
+`scripts/validation/analyze.jl` stays the quick check for one GPU; the report's analysis
 (`analyze_val.jl`) adds the ensembles and the literature data.

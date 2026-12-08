@@ -9,7 +9,8 @@ CUDA-only, Float32 rewrite of the WaterLily time step and the BiotSavartBCs proj
 - `test/long_tests.jl` (optional, `Pkg.test(test_args=["long"])` or `julia --project test/long_tests.jl`): every comparison case at `tol=1e-5` over more steps; velocity within max(1e-4, 4× a 1e-6-perturbed WaterLily run). Run it after solver changes.
 - `test/waterlily_suite.jl`: WaterLily's simulation-level tests (analytic checks) on `TurboLily.Simulation`.
 - `test/mutation/`: mutation testing (`run_mutants.jl` applies each bug in `mutants.toml` to a scratch worktree and runs the suite; `report.jl` summarizes). Never point it at a checkout with work in progress. See `TESTING.md`.
-- `validation/` (own environment): long runs (cylinder, spheres at Re 100/300/3700, TGV Re=1600) against WaterLily / BiotSavartBCs on the same GPU and published values, with Makie plots. See `validation/README.md`.
+- `scripts/`: public benchmark, validation, and analysis scripts (`scripts/validation/` for single-run validation, multi-seed ensembles, and symmetric TGV; `scripts/speedup-attribution/` for phase attribution and Roofline capture; `scripts/analysis/` for CPU-only plotting).
+- `data/`: generated CSV/text summaries and reference curves (`data/validation/`, `data/speedup-attribution/`).
 - `TESTING.md`: what each test layer shows and cannot show, mutation and validation results, and the test-suite review record.
 - `.github/workflows/CI.yml`: dependency resolution only; hosted runners have no GPU.
 - `examples/`: usage examples.

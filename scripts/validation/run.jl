@@ -1,20 +1,20 @@
 # Runs one validation case on one code and saves its time series.
 #
-#     CUDA_VISIBLE_DEVICES=3 julia --project=validation validation/run.jl CASE CODE [SCALE] [TEND]
+#     CUDA_VISIBLE_DEVICES=3 julia --project=scripts/validation scripts/validation/run.jl CASE CODE [SCALE] [TEND]
 #
 # CASE: cylinder100, sphere100, sphere300, sphere3700, tgv1600 (see cases.jl).
 # CODE: tl (TurboLily.Simulation), wl (WaterLily on CUDA), tlbiot (TurboLily.BiotSimulation),
 #       bsbc (BiotSavartBCs on CUDA). SCALE (default 1) multiplies the resolution.
 # TEND (optional, for quick checks of the scripts) ends the run early; the window becomes [TEND/2, TEND].
 # TURBOLILY_BACKEND=generic|tiled forces TurboLily's backend (default: auto).
-# Output: $TURBOLILY_VALIDATION_DIR (default _research/validation)/CASE_CODE[_BACKEND]_sSCALE.jld2.
+# Output: $TURBOLILY_VALIDATION_DIR (default scripts/validation/runs)/CASE_CODE[_BACKEND]_sSCALE.jld2.
 using TurboLily, WaterLily, BiotSavartBCs, CUDA, JLD2, Dates
 include(joinpath(@__DIR__, "cases.jl"))
 
 case, code = ARGS[1], ARGS[2]
 scale = length(ARGS) >= 3 ? parse(Int, ARGS[3]) : 1
 tend = length(ARGS) >= 4 ? parse(Float64, ARGS[4]) : nothing
-outdir = get(ENV, "TURBOLILY_VALIDATION_DIR", joinpath(@__DIR__, "..", "_research", "validation"))
+outdir = get(ENV, "TURBOLILY_VALIDATION_DIR", joinpath(@__DIR__, "runs"))
 mkpath(outdir)
 backend = code in ("tl", "tlbiot") ? string(TurboLily.use_tiled() ? "tiled" : "generic") : ""
 tag = join(filter(!isempty, [case, code, backend, "s$scale", isnothing(tend) ? "" : "t$(ARGS[4])"]), "_")
@@ -50,7 +50,7 @@ CUDA.synchronize(); wall = time() - t0
 
 ## save
 commit = try readchomp(`git -C $(@__DIR__) rev-parse --short HEAD`) catch; "" end
-dirty = try !isempty(readchomp(`git -C $(@__DIR__) status --porcelain --untracked-files=no -- ../src`)) catch; false end
+dirty = try !isempty(readchomp(`git -C $(@__DIR__) status --porcelain --untracked-files=no -- ../../src`)) catch; false end
 jldsave(joinpath(outdir, tag * ".jld2"); case, code, backend, scale, t=ts, vals=reduce(hcat, vals),
     steps=nsteps, wall, kind=cs.kind, D=cs.D, window=cs.window, dims=size(sim.flow.p),
     gpu=CUDA.name(CUDA.device()), commit=commit * (dirty ? "-dirty" : ""), date=string(now()),

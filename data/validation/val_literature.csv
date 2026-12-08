@@ -1,0 +1,19 @@
+case,source,kind,cd,cl_amp,st,eps_peak,t_peak
+"cylinder100","Williamson (1996)","Experiment",NaN,NaN,0.164300,NaN,NaN
+"cylinder100","Tritton (1959)","Experiment",1.300000,NaN,NaN,NaN,NaN
+"cylinder100","Park, Kwon & Choi (1998)","DNS",1.330000,0.332000,0.165000,NaN,NaN
+"cylinder100","Henderson (1995)","DNS",1.350000,NaN,NaN,NaN,NaN
+"tgv1600","Brachet et al. (1983)","Spectral",NaN,NaN,NaN,0.012700,9.000000
+"tgv1600","van Rees et al. (2011)","DNS (256³–512³)",NaN,NaN,NaN,0.012700,9.000000
+"sphere100","Clift, Grace & Weber (1978)","Exp. correlation",1.096000,NaN,NaN,NaN,NaN
+"sphere100","Fornberg (1988)","Numerical",1.085000,NaN,NaN,NaN,NaN
+"sphere100","Johnson & Patel (1999)","DNS",1.112000,NaN,NaN,NaN,NaN
+"sphere300","Roos & Willmarth (1971)","Experiment",0.660000,NaN,NaN,NaN,NaN
+"sphere300","Sakamoto & Haniu (1990)","Experiment",NaN,NaN,0.137000,NaN,NaN
+"sphere300","Johnson & Patel (1999)","DNS",0.656000,NaN,0.137000,NaN,NaN
+"sphere300","Tomboulides & Orszag (2000)","DNS",0.671000,NaN,0.136000,NaN,NaN
+"sphere3700","Achenbach (1972) / Clift et al.","Experiment",0.390000,NaN,NaN,NaN,NaN
+"sphere3700","Kim & Durbin (1988)","Experiment",NaN,NaN,0.225000,NaN,NaN
+"sphere3700","Sakamoto & Haniu (1990)","Experiment",NaN,NaN,0.210000,NaN,NaN
+"sphere3700","Rodriguez et al. (2011)","DNS",0.394000,NaN,0.215000,NaN,NaN
+"sphere3700","Yun, Kim & Choi (2006)","LES",0.355000,NaN,0.210000,NaN,NaN

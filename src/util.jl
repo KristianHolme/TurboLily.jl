@@ -59,7 +59,7 @@ end
 
 # neighbour linear index with periodic wrap (ghost values in non-periodic
 # directions are never needed by the Poisson operators because L=0 on the boundary faces)
-@inline nbm(g::Grid, I, l, j, per) = (per[j] && I[j]==2i32) ? l + (g.n[j]-Int32(3))*g.s[j] : l - g.s[j]
+@inline nbm(g::Grid, I, l, j, per) = (per[j] && I[j]==Int32(2)) ? l + (g.n[j]-Int32(3))*g.s[j] : l - g.s[j]
 @inline nbp(g::Grid, I, l, j, per) = (per[j] && I[j]==g.n[j]-i32) ? l - (g.n[j]-Int32(3))*g.s[j] : l + g.s[j]
 
 # location of face i (i=0: centre) of cell I, matching WaterLily.loc

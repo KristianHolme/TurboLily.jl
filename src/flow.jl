@@ -138,14 +138,14 @@ end
     ci = (i-i32)*nc
     @inbounds uf = (u[l + (j-i32)*nc] + u[l - g.s[i] + (j-i32)*nc]) * 0.5f0 # ϕ(i,CI(I,j),u)
     @inbounds c = u[l+ci]; @inbounds b = u[l-sj+ci]
-    @inbounds fm = u[l+ci-2sj]; @inbounds fp = u[l+ci+sj]
+    @inbounds fm = u[l+ci-Int32(2)*sj]; @inbounds fp = u[l+ci+sj]
     up = uf > 0
     return uf*λ(up ? fm : fp, up ? b : c, up ? c : b) - ν*(c-b)
 end
 # Any face, including the domain-boundary faces Iⱼ=2 and Iⱼ=nⱼ
 @inline function flux(j, i, I::NTuple{D,Int32}, l, u, g::Grid{D}, λ::F, ν, per) where {D,F}
     Ij, nj = I[j], g.n[j]
-    ((Ij != 2i32) & (Ij != nj)) && return fluxi(j, i, l, u, g, λ, ν)
+    ((Ij != Int32(2)) & (Ij != nj)) && return fluxi(j, i, l, u, g, λ, ν)
     nc, sj = g.nc, g.s[j]
     ci = (i-i32)*nc
     @inbounds uf = (u[l + (j-i32)*nc] + u[l - g.s[i] + (j-i32)*nc]) * 0.5f0
@@ -153,7 +153,7 @@ end
         l = l - (nj-Int32(2))*sj; Ij = Int32(2)
     end
     @inbounds c = u[l+ci]; @inbounds b = u[l-sj+ci]
-    if Ij == 2i32
+    if Ij == Int32(2)
         if per[j]
             @inbounds up = u[l + (nj-Int32(4))*sj + ci]
             return (uf > 0 ? uf*λ(up, b, c) : uf*λ(@inbounds(u[l+sj+ci]), c, b)) - ν*(c-b)
@@ -161,7 +161,7 @@ end
             return (uf > 0 ? uf*(c+b)*0.5f0 : uf*λ(@inbounds(u[l+sj+ci]), c, b)) - ν*(c-b)
         end
     else # Ij == nj
-        return (uf < 0 ? uf*(c+b)*0.5f0 : uf*λ(@inbounds(u[l-2sj+ci]), b, c)) - ν*(c-b)
+        return (uf < 0 ? uf*(c+b)*0.5f0 : uf*λ(@inbounds(u[l-Int32(2)*sj+ci]), b, c)) - ν*(c-b)
     end
 end
 # Any face with 2 ≤ Iⱼ ≤ nⱼ, as `flux` but with selects instead of branches, so that a kernel
@@ -175,7 +175,7 @@ end
     lb = wrap ? l - (nj-Int32(2))*sj : l
     lo = Ij == Int32(2) || wrap
     @inbounds c = u[lb+ci]; @inbounds b = u[lb-sj+ci]
-    @inbounds fm = u[lb + ci + ((per[j] & lo) ? (nj-Int32(4))*sj : -2sj)]
+    @inbounds fm = u[lb + ci + ((per[j] & lo) ? (nj-Int32(4))*sj : -Int32(2)*sj)]
     @inbounds fp = u[lb+ci+sj]
     up = uf > 0
     t = uf*λ(up ? fm : fp, up ? b : c, up ? c : b)

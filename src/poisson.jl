@@ -463,11 +463,11 @@ end
         fs += Iv[d]
     end
     p = (fs + k0) % Int32(2)
-    k = 2Iv[D] - i32 - p
+    k = Int32(2)*Iv[D] - i32 - p
     I = setj(Iv, D, k)
     l = lin(g, I)
     if init
-        kp = 2Iv[D] - i32 - (i32 - p)       # partner cell in the pair {2kk-2, 2kk-1}
+        kp = Int32(2)*Iv[D] - i32 - (i32 - p)       # partner cell in the pair {2kk-2, 2kk-1}
         if kp <= g.n[D] - i32
             lp = lin(g, setj(Iv, D, kp))
             @inbounds ϵ[lp] = r[lp]*getiD(op, lp)
@@ -1781,7 +1781,7 @@ end
     (f.exit & (i == i32)) && return @inbounds u[l+s+ci]
     return f.bc(i, loc(i, setj(I, i, ni), T), f.t)
 end
-@inline uall(u, l, g::Grid{3}) = (@inbounds(u[l]), @inbounds(u[l+g.nc]), @inbounds(u[l+2g.nc]))
+@inline uall(u, l, g::Grid{3}) = (@inbounds(u[l]), @inbounds(u[l+g.nc]), @inbounds(u[l+Int32(2)*g.nc]))
 @inline uall(u, l, g::Grid{2}) = (@inbounds(u[l]), @inbounds(u[l+g.nc]))
 # Solid fraction 1 + D/(2D), except a domain face zeroed by BC! takes the opposite face's value
 # (WaterLily.δv).

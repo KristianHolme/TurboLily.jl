@@ -394,7 +394,7 @@ end
 @inline closeR(::Val{2}) = Int32(4)
 # Biot-Savart kernel weighted(x-S, S, i, ω)
 @inline function bs_weight(r1, r2, r3, ω, ls, g::Grid{3}, i)
-    @inbounds w1 = ω[ls]; @inbounds w2 = ω[ls + g.nc]; @inbounds w3 = ω[ls + 2g.nc]
+    @inbounds w1 = ω[ls]; @inbounds w2 = ω[ls + g.nc]; @inbounds w3 = ω[ls + Int32(2)*g.nc]
     ir = CUDA.rsqrt(r1*r1 + r2*r2 + r3*r3)
     c = i == 1 ? w2*r3 - w3*r2 : i == 2 ? w3*r1 - w1*r3 : w1*r2 - w2*r1
     return c*(ir*ir*ir)

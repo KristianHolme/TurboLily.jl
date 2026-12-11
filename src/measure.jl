@@ -79,7 +79,7 @@ function k_measure!(lo, hi, μ₀, μ₁, V, σ, near_prev, body::B, t::T, d²::
                 end
             end
             cls = m0 != 1 ? 1 : 0
-            I[i] == 2i32 && (cls = bdimlow[i] ? max(cls, 1) : 0)
+            I[i] == Int32(2) && (cls = bdimlow[i] ? max(cls, 1) : 0)
         end
         wappend!(band, stat, 1, cls == 1, li)
     end
@@ -116,7 +116,7 @@ function k_measure_near!(cap, nearl, μ₀, μ₁, V, σ, body::B, t::T, ϵ::T, 
             vnz |= Vᵢ[i] != 0
             m0 = WaterLily.μ₀(dᵢ, ϵ)
             @inbounds μ₀[li] = m0
-            tr |= (m0 > 0) & (m0 < 1) & (I[i] > 2i32)
+            tr |= (m0 > 0) & (m0 < 1) & (I[i] > Int32(2))
             m1 = WaterLily.μ₁(dᵢ, ϵ)
             sh = false
             @unroll for j in i32:Int32(D)
@@ -128,7 +128,7 @@ function k_measure_near!(cap, nearl, μ₀, μ₁, V, σ, body::B, t::T, ϵ::T, 
             # lower boundary face: BC! overwrites u there, except where `bdimlow` (an interior
             # face in a periodic direction, or a non-Biot-Savart face of a Biot-Savart
             # simulation, where μ₀ is zeroed after this kernel by vecBC0!)
-            I[i] == 2i32 && (cls = bdimlow[i] ? max(cls, 1) : 0)
+            I[i] == Int32(2) && (cls = bdimlow[i] ? max(cls, 1) : 0)
         elseif ok
             m0 = d < 0 ? zero(T) : one(T)
             @inbounds V[li] = zero(T)
@@ -137,7 +137,7 @@ function k_measure_near!(cap, nearl, μ₀, μ₁, V, σ, body::B, t::T, ϵ::T, 
                 @inbounds μ₁[li + (j-i32)*D*g.nc] = zero(T)
             end
             cls = m0 != 1 ? 1 : 0
-            I[i] == 2i32 && (cls = bdimlow[i] ? max(cls, 1) : 0)
+            I[i] == Int32(2) && (cls = bdimlow[i] ? max(cls, 1) : 0)
         end
         wappend!(band, stat, 1, cls == 1, li)
         wappend!(shell, stat, 2, cls == 2, li)

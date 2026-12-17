@@ -247,16 +247,6 @@ function core_and_shell(g::Grid{D}, fullx=false) where D
     end
     return (clo, chi), slabs
 end
-# Exact algebraic identity for `WaterLily.quick` (3 min/max + abs/ifelse vs 8 min/max)
-@fastmath @inline function quick_fast(u::T, c::T, d::T) where T
-    x = d - c; y = c - u
-    neg = x < zero(T)
-    ax = abs(x)
-    sy = ifelse(neg, -y, y)
-    q = fma(T(1/3), ax, T(1/6)*sy)
-    m = max(zero(T), min(q, min(T(9)*sy, ax)))
-    return ifelse(neg, c - m, c + m)
-end
 # per-cell update with y/z faces interior and the full x range; the x faces use the
 # branch-free `fluxb`, which handles the domain-boundary faces x=2 (lower) and x=n (upper)
 function k_momc!(lo, hi, out, uin, u0, g::AGrid{D}, dt, ν::T, λ::F, per, acc::A, t::T, ::Val{corr}, ::Val{same_u}) where {D,T,F,A,corr,same_u}
@@ -301,7 +291,7 @@ function k_momslabs!(nt, lo::NTuple{K}, ext::NTuple{K}, start::NTuple{K,Int32}, 
     mom_cell!(I, out, uin, u0, g, rd_dt_full(dt), ν, λ, per, acc, t, corr)
     return nothing
 end
-function launch_mom!(a::TFlow{D,T}, out, uin, t, corr, λ = (D == 3 && a.λ === WaterLily.quick) ? quick_fast : a.λ, dt=a.Δt[end]) where {D,T}
+function launch_mom!(a::TFlow{D,T}, out, uin, t, corr, λ=a.λ, dt=a.Δt[end]) where {D,T}
     if D == 3 && use_tiled() && (a.mom_chi[1] - a.mom_clo[1] >= 2) && (a.mom_chi[2] - a.mom_clo[2] >= 2)
         ext = a.mom_chi .- a.mom_clo .+ 1
         plane = ext[1] * ext[2]
@@ -397,10 +387,9 @@ end
 end
 function mom_update!(a::TFlow{D,T}, out, uin, t, corr, dt=a.Δt[end]) where {D,T}
     g = a.grid
-    λ = (D == 3 && a.λ === WaterLily.quick) ? quick_fast : a.λ
-    launch_mom!(a, out, uin, t, corr, λ, dt)
-    launch1(k_band!, a.nband, a.band, out, uin, a.u⁰, a.V, a.μ₀, a.μ₁, g, dt, a.ν, λ, a.per, a.acc, T(t), corr)
-    launch1(k_shell!, 8a.nshell, a.nshell, a.shell, out, uin, a.u⁰, a.V, a.μ₀, a.μ₁, g, dt, a.ν, λ, a.per, a.acc, T(t), corr)
+    launch_mom!(a, out, uin, t, corr, a.λ, dt)
+    launch1(k_band!, a.nband, a.band, out, uin, a.u⁰, a.V, a.μ₀, a.μ₁, g, dt, a.ν, a.λ, a.per, a.acc, T(t), corr)
+    launch1(k_shell!, 8a.nshell, a.nshell, a.shell, out, uin, a.u⁰, a.V, a.μ₀, a.μ₁, g, dt, a.ν, a.λ, a.per, a.acc, T(t), corr)
 end
 
 # ---------------------------------------------------------------- boundary conditions

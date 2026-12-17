@@ -18,8 +18,8 @@ sim_step!(bsim, 10; remeasure=false)
 using Pkg; Pkg.add(url="https://github.com/KristianHolme/TurboLily.jl")
 ```
 
-Requires WaterLily 1.12 and BiotSavartBCs 1.2. Tested with Julia 1.13, CUDA.jl 6.5 and
-KernelAbstractions 0.10 on RTX 2080 Ti and A10. Benchmarked on A100, GH200, RTX 3090 and P100.
+Requires WaterLily 1.12 and BiotSavartBCs 1.2. Tested with Julia 1.13, CUDA.jl 6.6 and
+KernelAbstractions 0.10 on RTX 2080 Ti and A10. Benchmarked on GH200, A100 and A10 (RTX 3090 and P100 were only in earlier benchmarks).
 
 ## Limitations
 
@@ -62,9 +62,9 @@ Current (`a6895d2`), largest standard size per case on GH200 96 GB and A100 80 G
 | donut | 128×64×64 | 524k | 2.1 | 0.4 | 5.3× | 3.2 | 0.7 | 4.5× |
 | jelly-biotsavart (moving) | 128×128×512 | 8.4M | 18.6 | 4.6 | 4.1× | 29.0 | 7.5 | 3.9× |
 
-Over all 17 standard case sizes and upsampled larger grids (`a6895d2`, against WaterLily `main` `58ca859` / BiotSavartBCs `1.2.0`):
+Over all 17 standard case sizes and refined larger grids (`a6895d2`, against WaterLily `main` `58ca859` / BiotSavartBCs `1.2.0`):
 
-| GPU | backend (`:auto`) | 17-case speedup | geometric mean | upsampled grids | upsampled geometric mean |
+| GPU | backend (`:auto`) | 17-case speedup | geometric mean | refined grids | refined geometric mean |
 |---|---|---:|---:|---:|---:|
 | GH200 96 GB | `:tiled` | 3.24–9.33× | 5.35× | 13 (4.2M–509.6M) | 6.29× |
 | A100 80 GB PCIe | `:tiled` | 3.21–10.00× | 5.06× | 11 (4.2M–151.0M) | 5.49× |
@@ -85,19 +85,21 @@ Sphere at Re=3700 on a GH200 (`a6895d2`, developed-flow checkpoints scaled 1×�
 ## Validation
 
 `test/runtests.jl` steps each configuration beside WaterLily or BiotSavartBCs (on the CPU) and
-requires agreement to the solver tolerance (3e-3 in velocity at the default `tol=2e-3`; 1e-4 for a
-few cases at `tol=1e-5`, and for every case in the optional long tests, see Tests): 2D and 3D, `exitBC`, periodic
+requires agreement to the solver tolerance (2e-3–5e-3 in velocity at the default `tol=2e-3`;
+max(1e-4, 4× perturbed) at `tol=1e-5` in the tight-tolerance tests and optional long tests, with a
+3e-4 floor on `"2D periodic y"`, see Tests): 2D and 3D, `exitBC`, periodic
 directions, `uBC(i,x,t)`, `g`, `λ=cds`, moving and deforming bodies, `udf`, thin grids,
 `setproperties`, `nonbiotfaces`, `symmetry`. `test/waterlily_suite.jl` runs WaterLily's own test
 files on `TurboLily.Simulation`.
 
 - Velocity is compared on the interior and the boundary-normal faces; pressure on cells with no
   closed face (cells cut by the body are ill-conditioned, and two reference runs differ there too).
-- Runs are 5–10 steps (6–40 in the long tests): no check of grid or time-step convergence.
+- Runs are 3–10 steps (6–40 steps in the long tests): no check of grid or time-step convergence.
 - A separate test recomputes the final Poisson residual `z − Ax` with WaterLily.
 
-Sphere at Re=3700 (48 cells per diameter), 192×96×96, t = 0…100, statistics for t>20. "+1e-6" is the
-same code with a perturbed initial velocity (WaterLily 1.11.1, BiotSavartBCs 1.1.0, RTX 2080 Ti):
+Sphere at Re=3700 (48 cells per diameter), 192×96×96, t = 0…100, statistics for t>20. In this legacy
+RTX 2080 Ti run, `"+1e-6"` adds an unseeded Gaussian `1e-6 * CUDA.randn` perturbation over all cells
+(including ghosts) and `C_d` is pressure-only (WaterLily 1.11.1, BiotSavartBCs 1.1.0):
 
 | | wall time | steps | mean C_d | std C_d |
 |---|---:|---:|---:|---:|
@@ -115,8 +117,11 @@ same code with a perturbed initial velocity (WaterLily 1.11.1, BiotSavartBCs 1.1
 ## What changed relative to the reference
 
 The discretisation, stopping criteria and FMℓM sum are unchanged: QUICK/CDS, BDIM,
-predictor-corrector, and adaptive ω. The level-1 multigrid smoother uses a split-precision
-V(1_RBGS, 2_RBGS) cycle (see 2.3, 3.3). With Biot-Savart BCs, both TurboLily and
+predictor-corrector, and adaptive ω. The multigrid smoother (`vrb_iter!`) uses a split-precision
+cycle: a black-only RBGS half-sweep pre-smoother initialized from `r·iD`, 2.5 post-smoothing sweeps
+(5 half-sweeps) at level 1 on `TPoisson`, 2 post-smoothing sweeps (4 half-sweeps) on `TBiotPoisson`
+and intermediate coarse levels, and WaterLily's Jacobi+RBGS inside `k_bottom!` (≤ 2048 cells; see
+2.3, 3.3). With Biot-Savart BCs, both TurboLily and
 BiotSavartBCs 1.1+ keep pressure cumulative, recompute vorticity of `u − μ₀∇p` lazily only in
 the body box, and re-sum the FMM only for targets that see that box. Changes relative to the
 reference are grouped as:
@@ -135,7 +140,7 @@ Share of the time saved:
 |---|---|---|
 | kernel efficiency (group 2) | 79–93 % | 31 % (WaterLily BCs), 65 % (Biot-Savart BCs) |
 | algorithmic changes (group 1) | 6–7 % (WaterLily BCs), 7–10 % (Biot-Savart BCs), 13–16 % (moving body) | 3 % (WaterLily BCs), 4–18 % (Biot-Savart BCs) |
-| host gaps (launches, syncs, CUDA graphs) | 1–5 % | 67 % (WaterLily BCs), 32 % (Biot-Savart BCs) |
+| host gaps (launches, syncs, CUDA graphs) | 0.6–5 % | 67 % (WaterLily BCs), 32 % (Biot-Savart BCs) |
 
 Largest single changes (each measured where it applies, so not additive):
 
@@ -143,7 +148,7 @@ Largest single changes (each measured where it applies, so not additive):
 |---|---|---|---|
 | fused momentum step | 2.1 | 7.8 ms (59 ms) per step | any BCs |
 | FMM kernel | 2.4 | 4.7 ms (15 ms) per step | Biot-Savart BCs |
-| multigrid kernels and compressed stencil | 2.2, 2.3 | 2.1 ms (20 ms) per V-cycle | any BCs |
+| multigrid kernels (`mg_cycle` fusion) | 2.3 | 2.1 ms (20 ms) per step (§2.2 adds 2.2 ms / 21 ms) | any BCs |
 | residual source kernel | 2.3 | 1.5–1.9 ms (12–17 ms) per step | any BCs |
 | `measure!` only in the body band | 1.5 | 1.8–2.2 ms per step | a moving body (any BCs) |
 | level-1 vorticity only where the FMM reads it | 1.1 | 0.69 ms (4.6 ms) per step | Biot-Savart BCs |
@@ -209,9 +214,10 @@ it breaks.
   μ₁ ≠ 0); elsewhere BDIM is the identity and is skipped.
 
 **1.7 Dead-cell skips in RBGS pre-smoothing and restriction (any BCs).**
-- In `vrb_iter!` (see 3.3), `k_pre_rb16_sp!` and `k_pre_rb32!` evaluate only black cells because
-  red cells are never read before restriction or post-smoothing, and `k_restrict_rb_sp!`
-  (level 1) / `k_restrict_rb!` (coarse levels) skip black cells where the post-sweep residual
+- In `vrb_iter!` (see 3.3), `k_pre_rb16_sp!` and `k_pre_rb32!` evaluate only black cells from
+  implicit `ϵ = r·iD` because red cells are never read before restriction or post-smoothing, and
+  `k_restrict_rb_sp!` / `k_restrict_rb_sp_tiled!` (level 1) and `k_restrict_rb!` /
+  `k_restrict_rb_coarse_tiled!` (coarse levels) skip black cells where the post-sweep residual
   `r₁ ≡ 0`.
 
 ### 2. Computational changes
@@ -221,9 +227,10 @@ it breaks.
   `fill!`, `accelerate!` and two for `BDIM!`.
 - One kernel per phase: each thread computes the fluxes through its 2·D faces for all components,
   the acceleration and `u⁰ + Δt·r`. A face flux is computed by both neighbours, not stored.
-- In 3D with `quick`, `quick_fast` uses 3 min/max operations via `@fastmath` instead of 8 (10–14 %
-  faster on Turing `sm_75`). The upwind stencil is selected before `λ`, with both far values
-  loaded before the selection.
+- In 3D with `quick`, `quick_fast` uses 3 min/max operations via `@fastmath` instead of 8 (while
+  `Val(corr)`/`Val(same_u)` specialization drove the original speedup; isolated ablations of
+  `quick_fast` alone measure `-0.1%` to `+0.6%` on `sim_step!` across GPUs). The upwind stencil is
+  selected before `λ`, with both far values loaded before the selection.
 - The core kernel covers the full x range with a branch-free boundary flux; periodic flags and
   strides are type parameters (64 registers). The y and z boundary layers are one thin kernel.
 - The BDIM face lists (1.6) run in dedicated kernels (`k_band!` and `k_shell!`, using 8 lanes per
@@ -238,8 +245,10 @@ it breaks.
   is loaded (6–7 → 2–3 values per cell). A second bit flags cells whose neighbours are flagged
   too. Stencil values are loaded before branching on the flag.
 
-**2.3 Multigrid kernels.** One V-cycle with smoothing and norms took 2.67 → 0.64 ms (22.3 → 4.1 ms)
-with the split-precision `vrb_iter!` cycle (see 3.3 for numerical differences):
+**2.3 Multigrid kernels.** One V-cycle body (`vrb_body!` only, with outer increment/norms folded into
+`correct` via `spec1c`) took 2.67 → 0.64 ms (22.3 → 4.1 ms), while incremental multi-cycle
+`vrb_iter!` takes 0.86 ms (5.63 ms) with the split-precision cycle (see 3.3 for numerical
+differences):
 - Level-1 split red/black Float16 buffers (`ϵb/ϵr`, `rb/rr`) alias `levels[1].ϵ` (zero extra
   GPU memory) for coalesced unit-stride sweeps paired along x, with split regular flags
   (`regb/regr`) in a 1 B/cell `UInt8` buffer (`reg_rb`).
@@ -309,9 +318,11 @@ method. Results then agree to the solver tolerance (against WaterLily 1.10):
 | Taylor-Green vortex 32³, fully periodic | 10 | 1.9e-3 | 1.5e-5 | 5.3 / 4.3 |
 | sphere 64×32×32, periodic in z, `exitBC` | 5 | 2.3e-4 | 3.8e-5 | 5.2 / 4.7 |
 
-**3.3 Split-precision V(1_RBGS, 2_RBGS) multigrid.** `vrb_iter!` replaces WaterLily's Jacobi
-pre-smoother with 1 RBGS sweep, uses 5 post half-sweeps on `TPoisson` (so cut-cell geometries stay
-single-cycle at default tolerance) and 4 on Biot-Savart (`exclb=true`), and stores the level-1
+**3.3 Split-precision RBGS multigrid (`vrb_iter!`).** On levels above `k_bottom!` (levels ≤ 2048
+cells keep WaterLily's Jacobi+RBGS), `vrb_iter!` replaces WaterLily's Jacobi pre-smoother with 1
+black-only RBGS half-sweep initialized from `r·iD`, uses 5 post half-sweeps (2.5 sweeps) at level 1
+on `TPoisson` (so cut-cell geometries stay single-cycle at default tolerance) and 4 half-sweeps (2
+sweeps) on `TBiotPoisson` (`exclb=true`) and intermediate coarse levels, and stores the level-1
 correction `δz` in scaled Float16 alongside exact Float32 `prol(cx)` and Float32 coarse levels.
 Because the smoother and level-1 precision differ, intermediate multigrid iterates differ from
 WaterLily's Jacobi+RBGS cycle. The discrete Poisson operator and stopping criteria are unchanged,
@@ -336,11 +347,14 @@ physical validation runs (`scripts/validation/`) with their results.
 
 At the default solver tolerance (`tol=2e-3`) TurboLily's multigrid and WaterLily's stop at
 different iterates, so the default comparisons only require agreement to O(tol). The optional
-long tests (`test/long_tests.jl`) run every comparison case for more steps at `tol=1e-5`. Each
-case also steps WaterLily from an initial velocity perturbed by 1e-6, which measures how strongly
-the case amplifies small differences; TurboLily must stay within 1e-4 of WaterLily in velocity,
-or within 4× the perturbed run's distance where that is larger (uBC(t), Taylor-Green). They are off
-by default and take about 5 minutes (RTX 2080 Ti, 16 CPU threads). To run them:
+long tests (`test/long_tests.jl`) run 21 comparison cases (14 WaterLily, 7 BiotSavartBCs) for 6–40
+steps (`sim_step!` calls) at `tol=1e-5, itmx=64`. Each case also steps a second reference run whose
+interior initial velocity (`flow.u`) has a deterministic sinusoidal perturbation `1e-6 * sin(k)`
+at linear index `k`, measuring how strongly the case amplifies small differences; TurboLily must
+stay within `max(1e-4, 4×)` of that perturbed run in velocity (`3e-4` floor on `"2D periodic y"`),
+within `max(5e-3, 4×)` in mean-centered open-cell pressure, and within `2*n_ref + 1` V-cycles per
+solve. They are off by default and take about 5 minutes per backend (RTX 2080 Ti, 16 CPU threads).
+To run them:
 
 ```sh
 # with the rest of the suite

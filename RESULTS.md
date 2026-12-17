@@ -4,21 +4,23 @@
 
 GPU cases of [WaterLily-Benchmarks](https://github.com/WaterLily-jl/WaterLily-Benchmarks)
 (`src/cases.jl` at f6034df) in 3D, each case in its own process from a developed-flow checkpoint,
-a warm-up of at least 50 steps and 2 s, then 5 runs of 25 steps each reset to the checkpoint.
-The time is the minimum over the runs of the mean step; upsampled cases scale checkpoints
+a warm-up of at least 50 steps and 2 s, then 5 runs of 25 steps each reset to the checkpoint for
+standard cases (5 consecutive 20-step runs without intermediate checkpoint reset for refined grids).
+The time is the minimum over the runs of the mean step; refined cases scale checkpoints
 (`scale = 2`–`4`) to test grids up to 509.6M cells. Reference: `WaterLily` `main` (`58ca859`) and
 `BiotSavartBCs` `1.2.0` (`TURBOLILY_BACKEND=auto`); Float32, Julia 1.13.4, CUDA.jl 6.6.0,
-KernelAbstractions 0.10.9. The reference times are the 2026-12-05 runs, in which reference
-and TurboLily ran back to back in the same job; TurboLily was re-measured on 2026-12-07 for
-`a6895d2`, on the same GPU model but not the same unit (GH200 `gpu-1-19` → `gpu-1-90`, A100
-SXM4 `gpu-12-2` → `gpu-12-8`). The reference code did not change between the dates, so its
+KernelAbstractions 0.10.9. The reference times are the 2026-12-05 runs (Olivia reference jobs
+started 2026-12-06 CET / 2026-12-05 UTC), in which reference and TurboLily ran back to back in the
+same job; TurboLily was re-measured on 2026-12-07 for `a6895d2`, on the same GPU model but not
+the same unit (standard: GH200 `gpu-1-19` → `gpu-1-90`, A100 SXM4 `gpu-12-2` → `gpu-12-8`;
+refined grids: GH200 `gpu-1-52` → `gpu-1-31`, A100 SXM4 `gpu-12-3` → `gpu-12-2`). The reference code did not change between the dates, so its
 times are reused; repeated reference jobs on the same GPU model agree within about 1% on grids
 of 2M cells and up, and within 2–7% on the smallest grids. `TurboLily.BiotSimulation` does
 not support periodic directions, so `cylinder-biotsavart` has reference times only.
 
-Over all 17 standard case sizes, upsampled larger grids, and 6-case `tiled` / `generic` backend A/B:
+Over all 17 standard case sizes, refined larger grids, and 6-case `tiled` / `generic` backend A/B (5 standard cases plus 1 refined case, `sphere-biotsavart:5`; 12 of the 17 standard cases lack `:generic` runs on GH200 and A100):
 
-| GPU | backend (`:auto`) | 17-case speedup range | 17-case geometric mean | upsampled grids | upsampled speedup range | upsampled geometric mean | `tiled` / `generic` (6 cases) |
+| GPU | backend (`:auto`) | 17-case speedup range | 17-case geometric mean | refined grids | refined speedup range | refined geometric mean | `tiled` / `generic` (6 cases) |
 |---|---|---:|---:|---:|---:|---:|---:|
 | GH200 96 GB | `:tiled` | 3.24–9.33× | 5.35× | 13 (4.2M–509.6M) | 5.13–7.03× | 6.29× | 1.323× |
 | A100 80 GB PCIe | `:tiled` | 3.21–10.00× | 5.06× | 11 (4.2M–151.0M) | 4.50–6.20× | 5.49× | 1.278× |
@@ -121,7 +123,7 @@ Over all 17 standard case sizes, upsampled larger grids, and 6-case `tiled` / `g
 | jelly-biotsavart | 6 | 1.0M | 13.60 | 3.91 | 3.5× | 13.0 | 3.7 |
 | jelly-biotsavart | 7 | 8.4M | 63.47 | 16.13 | 3.9× | 7.6 | 1.9 |
 
-### GH200 96 GB (`a6895d2`, 13 upsampled grids)
+### GH200 96 GB (`a6895d2`, 13 refined grids)
 
 | case | scale | cells | reference [ms] | TurboLily [ms] | speedup | ref cost [ns/cell] | Turbo cost [ns/cell] | memory [GiB] |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -139,7 +141,7 @@ Over all 17 standard case sizes, upsampled larger grids, and 6-case `tiled` / `g
 | sphere-biotsavart:6 | 4 | 151.0M | 162.66 | 25.01 | 6.5× | 1.08 | 0.17 | 18.6 |
 | sphere-3:5 | 3 | 509.6M | 495.18 | 73.74 | 6.7× | 0.97 | 0.14 | 61.5 |
 
-### A100 80 GB PCIe (`a6895d2`, 11 upsampled grids)
+### A100 80 GB PCIe (`a6895d2`, 11 refined grids)
 
 | case | scale | cells | reference [ms] | TurboLily [ms] | speedup | ref cost [ns/cell] | Turbo cost [ns/cell] | memory [GiB] |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -155,7 +157,7 @@ Over all 17 standard case sizes, upsampled larger grids, and 6-case `tiled` / `g
 | tgv:9 | 2 | 134.2M | 219.07 | 38.22 | 5.7× | 1.63 | 0.28 | 16.2 |
 | sphere:6 | 2 | 151.0M | 245.03 | 41.38 | 5.9× | 1.62 | 0.27 | 18.3 |
 
-### A100 80 GB SXM4 (`a6895d2`, 11 upsampled grids)
+### A100 80 GB SXM4 (`a6895d2`, 11 refined grids)
 
 | case | scale | cells | reference [ms] | TurboLily [ms] | speedup | ref cost [ns/cell] | Turbo cost [ns/cell] | memory [GiB] |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -171,7 +173,7 @@ Over all 17 standard case sizes, upsampled larger grids, and 6-case `tiled` / `g
 | tgv:9 | 2 | 134.2M | 207.92 | 35.84 | 5.8× | 1.55 | 0.27 | 16.2 |
 | sphere:6 | 2 | 151.0M | 232.88 | 38.72 | 6.0× | 1.54 | 0.26 | 18.3 |
 
-### A10 (`a6895d2`, 7 upsampled grids)
+### A10 (`a6895d2`, 7 refined grids)
 
 | case | scale | cells | reference [ms] | TurboLily [ms] | speedup | ref cost [ns/cell] | Turbo cost [ns/cell] | memory [GiB] |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|

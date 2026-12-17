@@ -7,10 +7,10 @@ test-suite review of 2026-12-07 that added the mutation testing and the physical
 
 | layer | where | runs | shows | cannot show |
 |---|---|---|---|---|
-| differential tests | `test/runtests.jl` | every change (~12 min on an A10) | one step of TurboLily does what one step of WaterLily / BiotSavartBCs does, to the solver tolerance, on both backends | errors below 3e-3 in velocity at the default tolerance; behaviour on large grids and over long runs |
+| differential tests | `test/runtests.jl` | every change (~12 min on an A10) | 3–10 steps of TurboLily do what 3–10 steps of WaterLily / BiotSavartBCs do, to the solver tolerance, on both backends | errors below 3e-3 in velocity at the default tolerance; behaviour on large grids and over long runs |
 | kernel unit tests | `test/runtests.jl` (red-black coverage, fused GS pair, odd periodic smoother, Biot body box, block shapes) | with the above | each kernel's invariant, independently of the reference | — |
 | repeatability | `test/runtests.jl`, "Repeated runs agree" | with the above | two runs give the same bits (Biot-Savart: to 3e-4, its boundary update uses float atomics) | races that a fixed launch layout hides |
-| long tests | `test/long_tests.jl` | after solver changes (~5 min on a 2080 Ti per backend) | agreement to 1e-4 at `tol=1e-5` over 6–40 steps, scaled by how much the case amplifies a 1e-6 perturbation | long-time statistics |
+| long tests | `test/long_tests.jl` | after solver changes (~5 min on a 2080 Ti per backend) | agreement within `max(1e-4, 4×)` in velocity (`3e-4` floor on `2D periodic y`) and `max(5e-3, 4×)` in open-cell pressure at `tol=1e-5` over 6–40 steps against a `1e-6·sin(k)`-perturbed reference | long-time statistics |
 | WaterLily suite | `test/waterlily_suite.jl`, `test/waterlily/` | with `runtests.jl` | WaterLily's own analytic checks pass on `TurboLily.Simulation` | — |
 | mutation testing | `test/mutation/` | after larger test or kernel changes (hours) | which plausible bugs the suite above catches, and where it is blind | bugs unlike the mutants |
 | physical validation | `scripts/validation/` | before releases and after numerical changes (hours) | drag, lift, shedding frequency and TGV energy decay over long runs at realistic grids, against WaterLily / BiotSavartBCs on the same GPU and against published values | correctness of configurations it does not run |
@@ -190,9 +190,10 @@ report is `papers/validation.pdf` (source `papers/validation.typ`; run and analy
 
 - Cylinder Re=100, sphere Re=100 and Re=300: TurboLily equals the reference code to 4 digits
   in C_d and St on both backends, for every seed.
-- TGV Re=1600: equal to WaterLily within 0.07 % in peak dissipation at 256³ (symmetric
-  subdomain) and within 0.25 % in energy (full box); the peak converges toward the DNS value
-  (0.0115 at 256³ against 0.01286) as the grid is refined.
+- TGV Re=1600: equal to WaterLily within 0.013 % in resolved enstrophy dissipation (0.008 % in
+  peak total dissipation) at 256³ (symmetric subdomain) and within 0.032 % (128³) / 0.0074 %
+  (256³) in energy (full periodic box); the peak converges toward the DNS value (0.0115 at 256³
+  against 0.01286) as the grid is refined.
 - Sphere Re=3700, 5-seed ensembles over t = 50–150: C_d 0.4098 ± 0.0017 against WaterLily's
   0.4085 ± 0.0014 (plain box), 0.3729 ± 0.0017 against BiotSavartBCs' 0.3735 ± 0.0010
   (Biot-Savart domain): within the spread of the chaotic ensembles.

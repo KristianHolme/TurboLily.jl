@@ -30,19 +30,6 @@ include("setup.jl")
             body=pulsing(SA_F32[32,32], sd)+pulsing(SA_F32[96,32], t->√(2-sd(t)^2))), 8, true, 3e-3, 3e-2)]
         check(name, compare(mk, nstep; remeasure=rem); tolu, tolp)
     end
-    @testset "fused Gauss-Seidel pair in the V-cycle" begin
-        # The test grids have too few blocks per SM for `usegs2` at the default threshold, so
-        # these cases lower it. 66³ cells and more: the fine level of a non-periodic 3D box.
-        for (name, mk, nstep, rem) in [
-            ("3D sphere 64³", w->sphere(w; n=64, m=64, R=10f0), 3, false),
-            ("3D sphere 72×64×64 periodic y", w->sphere(w; n=72, m=64, R=10f0, perdir=(2,)), 3, false)]
-            res = with_gs2() do
-                @test TurboLily.usegs2(sphere(:turbo; n=64, m=64).pois.levels[1].op)
-                compare(mk, nstep; remeasure=rem)
-            end
-            check(name, res)
-        end
-    end
     @testset "tight tolerance discrete agreement (tol=1e-5)" begin
         for (name, mk, nstep, rem) in [
             ("2D circle", w->circle(w), 5, false),
@@ -239,7 +226,7 @@ end
 @testset "Repeated runs agree" begin   # bit for bit, except Biot-Savart
     # A race between threads usually shows as results that change from run to run, often by
     # less than the comparison tolerances above.
-    rerun(mk, nstep, rem) = with_gs2() do
+    rerun(mk, nstep, rem) = begin
         s = mk(:turbo)
         for _ in 1:nstep
             sim_step!(s; remeasure=rem)
@@ -251,7 +238,7 @@ end
         ("2D odd periodic", w->ctor(w)((63,64), (1,0), 8; T, ν=0.05f0, perdir=(1,),
             body=AutoBody((x,t)->√sum(abs2, x .- SA[32f0,32f0])-6f0)), 5, false),
         ("3D sphere periodic z + exitBC", w->sphere(w; perdir=(3,), exitBC=true), 5, false),
-        ("3D sphere 64³, fused Gauss-Seidel pair", w->sphere(w; n=64, m=64, R=10f0), 3, false),
+        ("3D sphere 64³", w->sphere(w; n=64, m=64, R=10f0), 3, false),
         ("3D Taylor-Green vortex", tgv, 5, false),
         # `BIG_PLANE` x-y planes: the only case that runs the tiled shared-memory momentum core
         ("3D sphere, large x-y planes", w->ctor(w)((256,192,16), (1,0,0), 6f0; ν=0.02, T,
@@ -307,37 +294,6 @@ end
                 )
                 @test maxdiff(lv.ϵ, expected) < 2.0f-6
             end
-        end
-    end
-end
-
-@testset "Fused Gauss-Seidel pair equals two half sweeps" begin
-    # sizes that are not multiples of the 30×6 tiles or the 16-plane chunks; the body gives
-    # cells with irregular coefficients
-    for (dims, perdir) in (((64, 64, 62), ()), ((64, 72, 56), ()), ((64, 64, 64), (3,)), ((64, 64, 64), (1, 2, 3)), ((64, 72, 56), (2,)))
-        @testset "$dims perdir=$perdir" begin
-            c = SA[24f0, 30f0, 28f0]
-            sim = TurboLily.Simulation(dims, (1, 0, 0), 8; T, perdir, body = AutoBody((x, t) -> √sum(abs2, x .- c) - 10f0))
-            lv = sim.pois.levels[1]; op = lv.op
-            @test with_gs2(() -> TurboLily.usegs2(op))   # too few blocks per SM for the default
-            r = zeros(T, size(lv.r))
-            interior = CartesianIndices(map(n -> 2:(n - 1), size(r)))
-            for I in interior
-                r[I] = sin(T(LinearIndices(r)[I]))
-            end
-            copyto!(lv.r, r)
-            lo, hi = TurboLily.gs_range(op.g)
-            fill!(lv.ϵ, 0)
-            for k in 1:4
-                TurboLily.launch(TurboLily.k_gs!, lo, hi, lv.ϵ, lv.r, op, Int32(k), k == 1)
-            end
-            ref = Array(lv.ϵ)
-            fill!(lv.ϵ, 0); fill!(lv.z, 0)
-            for k in 1:2
-                TurboLily.launch(TurboLily.k_gs!, lo, hi, lv.z, lv.r, op, Int32(k), k == 1)
-            end
-            TurboLily.gs2!(lv.z, lv.ϵ, lv.r, op, 3)
-            @test Array(lv.ϵ)[interior] == ref[interior]
         end
     end
 end

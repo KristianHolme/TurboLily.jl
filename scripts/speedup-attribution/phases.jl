@@ -534,10 +534,10 @@ function biot_1c_spec_ph!(a::TL.TFlow{3, T}, b::TL.TBiotPoisson, w::Int, t, dt::
         TL.finish!(red, nb1, red.s, red.m, TL.SLOT_R)
     end
     if INCR_VORT[] && INCR_FMM[]
-        NVTX.@range "vortN" TL.body_ω_proj!(b, a.f; skip_reg = true)
+        NVTX.@range "vortN" TL.body_ω_proj!(b, a.f)
         NVTX.@range "fmmN" TL.fmm_update_uv1!(b)
     elseif INCR_VORT[]
-        NVTX.@range "vortN" TL.body_ω_proj!(b, a.f; skip_reg = true)
+        NVTX.@range "vortN" TL.body_ω_proj!(b, a.f)
         NVTX.@range "fmmN" begin
             TL.fmm!(b, ω1; update = false, graph = true)
             TL.launch1(k_gather_uv1!, nt, tar1, b.uv1, ω1)
@@ -607,7 +607,7 @@ function project_ph!(a::TL.TFlow{D, T}, b::TL.TBiotPoisson, w::Int, t; cfl = fal
                                     Float32(U[1]), Float32(U[2]), Float32(U[3]), -1.0f0)
         NVTX.@range "vort1" begin
             TL.fill_ω!(b, ω1, a.u)
-            TL.body_ω!(b, ω1, a.u, a.p, b.sparams; full = true, skip_reg = true)
+            TL.body_ω!(b, ω1, a.u, a.p, b.sparams; full = true)
         end
         NVTX.@range "fmm1" TL.fmm!(b, ω1; graph = !a.Vzero || true)
         NVTX.@range "biot_bc1" TL.launch1(TL.k_biotbc!, nt, tar1, b.tadj, a.u, ω1, top.r, b.sparams, g, false)
@@ -630,7 +630,7 @@ function project_ph!(a::TL.TFlow{D, T}, b::TL.TBiotPoisson, w::Int, t; cfl = fal
         fill!(b.pois.ωd, 1)
         NVTX.@range "vort1" begin
             TL.fill_ω!(b, a.f, a.u)
-            TL.body_ω!(b, a.f, a.u, a.p, dt; full = true, skip_reg = true)
+            TL.body_ω!(b, a.f, a.u, a.p, dt; full = true)
         end
         NVTX.@range "fmm1" TL.fmm!(b, a.f; graph = true)
         NVTX.@range "biot_bc1" TL.launch1(TL.k_biotbc!, nt, tar1, b.tadj, a.u, a.f, top.r, U, g, false)
@@ -666,10 +666,10 @@ function project_ph!(a::TL.TFlow{D, T}, b::TL.TBiotPoisson, w::Int, t; cfl = fal
         r₁mg, r∞in = TL.getsum(red, TL.SLOT_R), TL.getmax(red, TL.SLOT_R)
         dt_arg = tiled3 ? b.sparams : dt
         if INCR_VORT[] && INCR_FMM[]
-            NVTX.@range "vortN" TL.body_ω!(b, a.f, a.u, a.p, dt_arg; skip_reg = true)
+            NVTX.@range "vortN" TL.body_ω!(b, a.f, a.u, a.p, dt_arg)
             NVTX.@range "fmmN" TL.fmm!(b, a.f; update = true, graph = true)
         elseif INCR_VORT[]
-            NVTX.@range "vortN" TL.body_ω!(b, a.f, a.u, a.p, dt_arg; skip_reg = true)
+            NVTX.@range "vortN" TL.body_ω!(b, a.f, a.u, a.p, dt_arg)
             NVTX.@range "fmmN" TL.fmm!(b, a.f; update = false, graph = true)
         else
             NVTX.@range "vortN" full_vorticity!(b, a.f, a.u, a.p, dt)

@@ -35,9 +35,6 @@ end
 # The backend is read at every step, and a simulation's captured CUDA graphs belong to the
 # backend that captured them, so each simulation must be built and stepped on one backend.
 with_backend(f, bk) = with_value(f, TurboLily.TILED_BACKEND, bk)
-# Every level with enough cells uses the fused Gauss-Seidel pair (`usegs2`), also on grids
-# with fewer blocks per SM than the default threshold.
-with_gs2(f) = with_value(f, TurboLily.GS2_MIN_BLOCKS_PER_SM, 0)
 meaniters(n) = sum(n)/length(n)
 # runs `f()` in one test set per backend, for tests that build their own TurboLily simulations
 for_backends(f, name) = for bk in BACKENDS

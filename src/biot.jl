@@ -344,12 +344,12 @@ function fill_ω!(b::TBiotPoisson{T,S,V,D}, ω1, u) where {T,S,V,D}
     launch_curl_slabs!(b.curl_slabs, ω1, u, g[1])
     if use_tiled() && D == 3
         if u isa UC
-            launch(k_curl_restrict_uc_tiled!, inside_lo(g[2]), inside_hi(g[2]), b.ω[1], g[2], u.u, u.p, u.op, Float32(u.dt), nothing)
+            launch(k_curl_restrict_uc_tiled!, inside_lo(g[2]), inside_hi(g[2]), b.ω[1], g[2], u.u, u.p, u.op, Float32(u.dt))
         else
-            launch(k_curl_restrict_u_tiled!, inside_lo(g[2]), inside_hi(g[2]), b.ω[1], g[2], u, g[1], nothing)
+            launch(k_curl_restrict_u_tiled!, inside_lo(g[2]), inside_hi(g[2]), b.ω[1], g[2], u, g[1])
         end
     else
-        launch(k_curl_restrict!, inside_lo(g[2]), inside_hi(g[2]), b.ω[1], g[2], u, g[1], nothing)
+        launch(k_curl_restrict!, inside_lo(g[2]), inside_hi(g[2]), b.ω[1], g[2], u, g[1])
     end
 end
 

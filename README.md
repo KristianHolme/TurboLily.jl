@@ -50,7 +50,7 @@ subset of the planes. Two planes cost 28 % more FMM time, 3 % of a step.
 GPU cases of [WaterLily-Benchmarks](https://github.com/WaterLily-jl/WaterLily-Benchmarks), ms per
 step. All sizes and the method: [`RESULTS.md`](RESULTS.md).
 
-Current (`a6895d2`), largest standard size per case on GH200 120 GB and A100 80 GB SXM4. Reference: WaterLily `main` (`58ca859`) and BiotSavartBCs `1.2.0` (`TURBOLILY_BACKEND=auto`, Float32, Julia 1.13.4, CUDA.jl 6.6.0; TurboLily measured 2026-12-07, the reference 2026-12-05 — pairing and dates in [`RESULTS.md`](RESULTS.md)):
+Current (`a6895d2`), largest standard size per case on GH200 96 GB and A100 80 GB SXM4. Reference: WaterLily `main` (`58ca859`) and BiotSavartBCs `1.2.0` (`TURBOLILY_BACKEND=auto`, Float32, Julia 1.13.4, CUDA.jl 6.6.0; TurboLily measured 2026-12-07, the reference 2026-12-05 — pairing and dates in [`RESULTS.md`](RESULTS.md)):
 
 | case | grid | cells | GH200 ref | GH200 TurboLily | GH200 speedup | A100 SXM4 ref | A100 SXM4 TurboLily | A100 speedup |
 |---|---|---|---:|---:|---:|---:|---:|---:|
@@ -66,7 +66,7 @@ Over all 17 standard case sizes and upsampled larger grids (`a6895d2`, against W
 
 | GPU | backend (`:auto`) | 17-case speedup | geometric mean | upsampled grids | upsampled geometric mean |
 |---|---|---:|---:|---:|---:|
-| GH200 120 GB | `:tiled` | 3.24–9.33× | 5.35× | 13 (4.2M–509.6M) | 6.29× |
+| GH200 96 GB | `:tiled` | 3.24–9.33× | 5.35× | 13 (4.2M–509.6M) | 6.29× |
 | A100 80 GB PCIe | `:tiled` | 3.21–10.00× | 5.06× | 11 (4.2M–151.0M) | 5.49× |
 | A100 80 GB SXM4 | `:tiled` | 3.04–8.08× | 4.53× | 11 (4.2M–151.0M) | 5.54× |
 | A10 (23 GB) | `:generic` | 3.23–7.34× | 4.81× | 7 (4.2M–67.1M) | 4.84× |

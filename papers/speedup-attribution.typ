@@ -120,7 +120,7 @@ Two platforms are measured with identical instrumentation (`TurboLily a6895d2`, 
 
 - *NVIDIA A10* (23 GB GDDR6, 600 GB/s peak, `sm_86`, Xeon Gold 6226R host): TurboLily runs on the
   `:generic` backend, matching `TURBOLILY_BACKEND=auto`.
-- *NVIDIA GH200* (120 GB HBM3, 4.0 TB/s peak, `sm_90`, Grace CPU): TurboLily runs on `:tiled`, which
+- *NVIDIA GH200* (96 GB HBM3, 4.0 TB/s peak, `sm_90`, Grace CPU): TurboLily runs on `:tiled`, which
   uses `sm_90` PTX cache-policy hints (`gload`/`gstore!`) and Programmatic Dependent Launch (`PDL`).
 
 == Measurements and ledger definition

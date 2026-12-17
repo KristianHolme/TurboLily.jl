@@ -20,12 +20,12 @@ Over all 17 standard case sizes, upsampled larger grids, and 6-case `tiled` / `g
 
 | GPU | backend (`:auto`) | 17-case speedup range | 17-case geometric mean | upsampled grids | upsampled speedup range | upsampled geometric mean | `tiled` / `generic` (6 cases) |
 |---|---|---:|---:|---:|---:|---:|---:|
-| GH200 120 GB | `:tiled` | 3.24–9.33× | 5.35× | 13 (4.2M–509.6M) | 5.13–7.03× | 6.29× | 1.323× |
+| GH200 96 GB | `:tiled` | 3.24–9.33× | 5.35× | 13 (4.2M–509.6M) | 5.13–7.03× | 6.29× | 1.323× |
 | A100 80 GB PCIe | `:tiled` | 3.21–10.00× | 5.06× | 11 (4.2M–151.0M) | 4.50–6.20× | 5.49× | 1.278× |
 | A100 80 GB SXM4 | `:tiled` | 3.04–8.08× | 4.53× | 11 (4.2M–151.0M) | 4.50–6.36× | 5.54× | 1.279× |
 | A10 23 GB | `:generic` | 3.23–7.34× | 4.81× | 7 (4.2M–67.1M) | 4.40–5.33× | 4.84× | 0.990× |
 
-### GH200 120 GB (`a6895d2`, standard)
+### GH200 96 GB (`a6895d2`, standard)
 
 | case | log2p | cells | reference [ms] | TurboLily [ms] | speedup | ref cost [ns/cell] | Turbo cost [ns/cell] |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -121,7 +121,7 @@ Over all 17 standard case sizes, upsampled larger grids, and 6-case `tiled` / `g
 | jelly-biotsavart | 6 | 1.0M | 13.60 | 3.91 | 3.5× | 13.0 | 3.7 |
 | jelly-biotsavart | 7 | 8.4M | 63.47 | 16.13 | 3.9× | 7.6 | 1.9 |
 
-### GH200 120 GB (`a6895d2`, 13 upsampled grids)
+### GH200 96 GB (`a6895d2`, 13 upsampled grids)
 
 | case | scale | cells | reference [ms] | TurboLily [ms] | speedup | ref cost [ns/cell] | Turbo cost [ns/cell] | memory [GiB] |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|

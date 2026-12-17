@@ -8,7 +8,7 @@ using JLD2, DataFrames, Statistics, Printf, CairoMakie
 # utilities
 mode = length(ARGS) >= 1 ? ARGS[1] : "a10"
 prefix = mode == "a10" ? "" : "$(mode)_"
-gpu_label = mode == "a10" ? "NVIDIA A10" : "NVIDIA GH200 120GB"
+gpu_label = mode == "a10" ? "NVIDIA A10" : "NVIDIA GH200 96GB"
 default_rundir = let r = joinpath(@__DIR__, "data", "runs_$(mode)"); isdir(r) ? r : joinpath(@__DIR__, "data", "runs") end
 rundir = length(ARGS) >= 2 ? ARGS[2] : default_rundir
 figdir = length(ARGS) >= 3 ? ARGS[3] : joinpath(@__DIR__, "figures")

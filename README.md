@@ -71,7 +71,7 @@ Over all 17 standard case sizes and refined larger grids (`a6895d2`, against Wat
 | A100 80 GB SXM4 | `:tiled` | 3.04–8.08× | 4.53× | 11 (4.2M–151.0M) | 5.54× |
 | A10 (23 GB) | `:generic` | 3.23–7.34× | 4.81× | 7 (4.2M–67.1M) | 4.84× |
 
-`:auto` selects the tiled backend (2.6) on `sm_80` and `sm_90+` (6-case `tiled` / `generic` geometric mean 1.32× on GH200, 1.28× on A100 PCIe, 1.28× on A100 SXM4) and keeps `sm_86` on `:generic` (0.99×).
+`:auto` selects the tiled backend (2.6) on `sm_80` and `sm_90+` (6-case `tiled` / `generic` geometric mean 1.32× on GH200, 1.28× on A100 PCIe, 1.28× on A100 SXM4; full 17-standard / refined ratios in [`RESULTS.md`](RESULTS.md)) and keeps `sm_86` on `:generic` (0.99× on 6 cases, 1.01× across all 17 standard cases).
 
 Sphere at Re=3700 on a GH200 (`a6895d2`, developed-flow checkpoints scaled 1×–4×; memory is the Biot-Savart run):
 

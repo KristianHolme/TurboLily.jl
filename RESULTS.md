@@ -18,14 +18,14 @@ times are reused; repeated reference jobs on the same GPU model agree within abo
 of 2M cells and up, and within 2–7% on the smallest grids. `TurboLily.BiotSimulation` does
 not support periodic directions, so `cylinder-biotsavart` has reference times only.
 
-Over all 17 standard case sizes, refined larger grids, and 6-case `tiled` / `generic` backend A/B (5 standard cases plus 1 refined case, `sphere-biotsavart:5`; 12 of the 17 standard cases lack `:generic` runs on GH200 and A100):
+Over all 17 standard case sizes, refined larger grids, 6-case `tiled` / `generic` backend A/B (5 standard cases plus 1 refined case, `sphere-biotsavart:5`), and full-suite `tiled` / `generic` comparisons (see sections below):
 
-| GPU | backend (`:auto`) | 17-case speedup range | 17-case geometric mean | refined grids | refined speedup range | refined geometric mean | `tiled` / `generic` (6 cases) |
-|---|---|---:|---:|---:|---:|---:|---:|
-| GH200 96 GB | `:tiled` | 3.24–9.33× | 5.35× | 13 (4.2M–509.6M) | 5.13–7.03× | 6.29× | 1.323× |
-| A100 80 GB PCIe | `:tiled` | 3.21–10.00× | 5.06× | 11 (4.2M–151.0M) | 4.50–6.20× | 5.49× | 1.278× |
-| A100 80 GB SXM4 | `:tiled` | 3.04–8.08× | 4.53× | 11 (4.2M–151.0M) | 4.50–6.36× | 5.54× | 1.279× |
-| A10 23 GB | `:generic` | 3.23–7.34× | 4.81× | 7 (4.2M–67.1M) | 4.40–5.33× | 4.84× | 0.990× |
+| GPU | backend (`:auto`) | 17-case speedup range | 17-case geometric mean | refined grids | refined speedup range | refined geometric mean | `tiled` / `generic` (6 cases) | full `tiled` / `generic` (17 std / refined) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| GH200 96 GB | `:tiled` | 3.24–9.33× | 5.35× | 13 (4.2M–509.6M) | 5.13–7.03× | 6.29× | 1.323× | 1.173× / 1.357× |
+| A100 80 GB PCIe | `:tiled` | 3.21–10.00× | 5.06× | 11 (4.2M–151.0M) | 4.50–6.20× | 5.49× | 1.278× | — (queued) |
+| A100 80 GB SXM4 | `:tiled` | 3.04–8.08× | 4.53× | 11 (4.2M–151.0M) | 4.50–6.36× | 5.54× | 1.279× | 1.158× / 1.322× |
+| A10 23 GB | `:generic` | 3.23–7.34× | 4.81× | 7 (4.2M–67.1M) | 4.40–5.33× | 4.84× | 0.990× | 1.008× / — |
 
 ### GH200 96 GB (`a6895d2`, standard)
 
@@ -196,3 +196,26 @@ Over all 17 standard case sizes, refined larger grids, and 6-case `tiled` / `gen
 | tgv:8 | 16.8M | 3.76 | 2.85 | 1.32× | 6.75 | 5.30 | 1.27× | 6.61 | 5.16 | 1.28× | 12.50 | 13.86 | 0.90× |
 | jelly-biotsavart:7 | 8.4M | 5.32 | 4.58 | 1.16× | 8.70 | 7.57 | 1.15× | 8.67 | 7.53 | 1.15× | 16.10 | 16.31 | 0.99× |
 | **geometric mean** | — | — | — | **1.323×** | — | — | **1.278×** | — | — | **1.279×** | — | — | **0.990×** |
+
+### Full `:generic` vs `:tiled` (`a6895d2`, all 17 standard and refined grids)
+
+Measured at `a6895d2` (Julia 1.13.4, CUDA.jl 6.6.0, raw 3-decimal logs; `:generic` share of log-speedup is $\log(\text{speedup}_{\text{generic}}) / \log(\text{speedup}_{\text{tiled}})$). On A100 PCIe (`fox`), the 17-case (`4624922`) and 11-refined (`4624923`) `:generic` jobs remain queued `(Priority)` for `2026-12-20`, so only the 6-case A/B (`1.278×`) is available there.
+
+| GPU (run) | suite | `:generic` geomean (range) | `:tiled` geomean (range) | `:tiled` / `:generic` geomean (range) | `:generic` log-speedup share |
+|---|---|---:|---:|---:|---:|
+| GH200 96 GB (`olivia` `gpu-1-110`, `3388567`) | 17 standard | 4.56× (2.93–8.20×) | 5.35× (3.24–9.33×) | 1.173× (0.993–1.474×) | 90.5% |
+| GH200 96 GB (`olivia` `gpu-1-49`, `3388568`) | 13 refined (4.2M–509.6M) | 4.63× (4.17–5.27×) | 6.29× (5.13–7.03×) | 1.357× (1.201–1.472×) | 83.4% |
+| A100 SXM4 80 GB (`saga` `gpu-12-6`, `22354906`) | 17 standard | 3.91× (2.71–7.07×) | 4.53× (3.04–8.08×) | 1.158× (0.974–1.397×) | 90.3% |
+| A100 SXM4 80 GB (`saga` `gpu-12-8`, `22354907`) | 11 refined (4.2M–151.0M) | 4.19× (3.79–4.68×) | 5.54× (4.50–6.36×) | 1.322× (1.150–1.418×) | 83.7% |
+| A10 23 GB (`nam-shub-02` GPU 2) | 17 standard | 4.81× (3.23–7.34×) | 4.84× (2.85–7.94×) | 1.008× (0.881–1.308×) | 99.5% |
+
+- On GH200 and A100 SXM4 standard suites, only `jelly-biotsavart:5` is faster on `:generic` (`1.378` vs `1.388 ms`, `0.993×` on GH200; `2.022` vs `2.075 ms`, `0.974×` on A100 SXM4).
+- On A10 standard, `:tiled` wins on 7 smaller/Biot cases (`tgv:6`, `tgv-periodic:6,7`, `sphere:3`, `sphere-biotsavart:3,4`, `jelly-biotsavart:6`), while `:generic` wins on all 10 remaining cases including every `≥ 2M`-cell free-slip grid and `jelly-biotsavart:7` (`0.908–0.987×` `:tiled` / `:generic`).
+
+### CUDA graphs ON vs OFF (`a6895d2`, `sphere` and `sphere-biotsavart`)
+
+Measured across `66k`, `524k`, `4.2M`, and `33.6M` cells (`5 × 25` checkpoint-reset steps at `66k–4.2M`, `5 × 20` consecutive steps at `33.6M`; Julia 1.13.4, CUDA.jl 6.6.0). Positive percentages report the median step-time penalty when graphs are disabled (`nographs` or `no_step_graphs` vs `graphs_on`). Fox A100 PCIe (`4624927`) is queued `(Priority)` for `2026-12-20`.
+
+- **A10 (`nam-shub-02` GPU 3, `:generic`):** `graphs_on` wins on all 8 configurations, saving `+25–35%` at `66k` and narrowing to `+0.4–0.6%` at `33.6M`.
+- **A100 SXM4 (`saga` `gpu-12-8`, `22354959`, `:tiled` and `:generic`):** `graphs_on` wins or ties on all 16 configurations (`+14–35%` penalty at `66k`, `+0.8–2.6%` at `33.6M`). On `:tiled`, disabling only `step_graphs`/`spec_graphs` (`no_step_graphs`) loses nearly the full `nographs` amount (`+29–35%` at `66k`, `+1.8–2.6%` at `33.6M`).
+- **GH200 96 GB (`olivia` `gpu-1-12` `3388606`, `gpu-1-28` `3388668`, `:tiled` and `:generic`):** On native `a6895d2` `:tiled`, `graphs_on` saves `+32–39%` median at `66k` and `+0.2–4.2%` at `33.6M`, beating `nographs` on 8/8 cases on `gpu-1-12` and 7/8 by median (8/8 by mean) on `gpu-1-28` (`gpu-1-28` `sphere:256` median `-3.1%` due to bimodal `1.07–1.22 ms` host jitter; mean is still `+5.9%` faster with graphs). Disabling unified `step_graphs`/`spec_graphs` (`no_step_graphs`) removes the gain at `4.2M` (`gpu-1-12` `sphere:256` `1.282 ms` vs `nographs` `1.209 ms`), explaining why `gh200_ablations.csv` (measured via `phases.jl` without `step_graphs`) saw a `-6.3%` graph slowdown on `sphere:256`.

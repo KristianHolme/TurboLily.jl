@@ -63,13 +63,11 @@ ext = chi .- clo .+ 1
 core_call = if TL.use_tiled() && (chi[1] - clo[1] >= 2) && (chi[2] - clo[2] >= 2) &&
                (ext[1] * ext[2] >= TL.BIG_PLANE || (ext[1] * ext[2] * ext[3] >= 6_000_000 && ext[3] >= 256))
     bx = cld(ext[1], 31); by = cld(ext[2], 7); zc = Int32(16); bl = (bx, by, cld(ext[3], Int(zc)))
-    sm80 = TL.is_sm80()
     () -> @cuda threads=(32, 8, 1) blocks=bl TL.k_momc_tiled!(
-        Int32.(clo), Int32.(chi), zc, a.f, a.u, a.u⁰, a.sgrid, a.Δt[end], a.ν, TL.quick_fast, a.per, a.acc, Float32(t),
-        Val(false), Val(false), Val(!TL.is_sm90()),
-        Val(sm80 ? :last_l2 : :def), Val(sm80 ? :cs : :def), Val(sm80 ? :na : :def))
+        Int32.(clo), Int32.(chi), zc, a.f, a.u, a.u⁰, a.sgrid, a.Δt[end], a.ν, WaterLily.quick, a.per, a.acc, Float32(t),
+        Val(false), Val(false), Val(!TL.is_sm90()))
 else
-    () -> TL.launch_core!(a, clo, chi, a.f, a.u, t, false, TL.quick_fast)
+    () -> TL.launch_core!(a, clo, chi, a.f, a.u, t, false, WaterLily.quick)
 end
 push!(rows, ("turbo", "core kernel (×2)", 2 * devtime(core_call), 2))
 push!(
@@ -77,7 +75,7 @@ push!(
         "turbo", "boundary slabs (×2)", 2 * devtime(
             () -> TL.launch1(
                 TL.k_momslabs!, a.slab_nt, a.slab_lo, a.slab_ext, a.slab_start, a.f, a.u, a.u⁰, a.grid,
-                a.Δt[end], a.ν, TL.quick_fast, a.per, a.acc, Float32(t), false
+                a.Δt[end], a.ν, WaterLily.quick, a.per, a.acc, Float32(t), false
             )
         ), 2,
     )
@@ -87,8 +85,8 @@ push!(
         "turbo", "BDIM band lists (×2)", 2 * devtime(
             () -> begin
                 g = a.grid
-                TL.launch1(TL.k_band!, a.nband, a.band, a.f, a.u, a.u⁰, a.V, a.μ₀, a.μ₁, g, a.Δt[end], a.ν, TL.quick_fast, a.per, a.acc, Float32(t), false)
-                TL.launch1(TL.k_shell!, 8a.nshell, a.nshell, a.shell, a.f, a.u, a.u⁰, a.V, a.μ₀, a.μ₁, g, a.Δt[end], a.ν, TL.quick_fast, a.per, a.acc, Float32(t), false)
+                TL.launch1(TL.k_band!, a.nband, a.band, a.f, a.u, a.u⁰, a.V, a.μ₀, a.μ₁, g, a.Δt[end], a.ν, WaterLily.quick, a.per, a.acc, Float32(t), false)
+                TL.launch1(TL.k_shell!, 8a.nshell, a.nshell, a.shell, a.f, a.u, a.u⁰, a.V, a.μ₀, a.μ₁, g, a.Δt[end], a.ν, WaterLily.quick, a.per, a.acc, Float32(t), false)
             end
         ), 4,
     )

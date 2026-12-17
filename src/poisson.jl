@@ -495,146 +495,11 @@ end
 # never see each other's updates. offdiag_f is called with the neighbour values, so the
 # result equals two k_gs! launches. In a periodic direction (even length) the halo column or
 # plane at index 1 or n stands for the wrapped cell n-1 or 2, which nbm/nbp would read.
-const GS2_TX, GS2_TY, GS2_CH = 32, 8, 16
-const GS2_CELLS = 2^18
-"Neighbour values of cell I for offdiag_f, identified by the neighbour's index tuple."
-struct NBV{T}; I::NTuple{3,Int32}; xm::T; xp::T; ym::T; yp::T; zm::T; zp::T; end
-@inline function offdiag_f(op::Op{3}, I, l, f::NBV)
-    g = op.g
-    isreg(op, l) && return op.Lreg * (f.xm + f.xp + f.ym + f.yp + f.zm + f.zp)
-    nc = g.nc
-    return ((f.xm*@inbounds(op.L[l]) + f.xp*@inbounds(op.L[l+i32])) +
-            (f.ym*@inbounds(op.L[l+nc]) + f.yp*@inbounds(op.L[l+nc+g.s[2]]))) +
-           (f.zm*@inbounds(op.L[l+Int32(2)*nc]) + f.zp*@inbounds(op.L[l+Int32(2)*nc+g.s[3]]))
-end
 "A one-element stand-in for the regular flags: the prefetched flag of the cell being updated."
 struct Flag <: AbstractVector{UInt8}; v::UInt8; end
 @inline Base.getindex(f::Flag, i::Integer) = f.v
 Base.size(::Flag) = (1,)
 @inline withflag(op::Op, f::UInt8) = Op(op.L, op.Dg, op.iD, Flag(f), op.Lreg, op.Dreg, op.iDreg, op.g, op.per)
-# index k in direction j as the cell it stands for (wrapped in a periodic direction)
-@inline wrapk(k, n, per::Bool) = per ? (k < Int32(2) ? k + n - Int32(2) : k > n - i32 ? k - n + Int32(2) : k) : k
-# (r, regular flag, ϵ) of the column starting at `lcol` on plane z (zeros outside the array)
-@inline function gs2_ld(ϵi, r, op, inarray, lcol, z, n3, sz)
-    z = wrapk(z, n3, op.per[3])
-    ok = inarray & (z >= i32) & (z <= n3)
-    l = lcol + (z - i32)*sz
-    return (ok ? @inbounds(r[l]) : 0f0), (ok ? @inbounds(op.reg[l]) : 0x00), (ok ? @inbounds(ϵi[l]) : 0f0)
-end
-# ϵ of the neighbour outside the tile, at offset `off` from cell `l` (0 where there is none)
-@inline gs2_halo(ϵi, l, off, ok) = (ok & (off != 0)) ? @inbounds(ϵi[l + off]) : 0f0
-# Each thread owns one x-y column and walks up its z planes. At plane z it holds, in registers,
-# the values of its column around z (suffixes: `_dn` = z-1, `_c` = z, `_up` = z+1, `_up2` = z+2):
-#   e_*    ϵ before the sweeps        r_*, f_*   residual and regular flag
-#   red_*  ϵ after the red half sweep (`red_dn2` = z-2)
-#   hx, hy ϵ of the neighbour outside the tile in x and y (edge threads only)
-# and the block shares, per plane, ϵ before the sweeps (`plane`) and after the red half sweep
-# of planes z and z-1 (`redp`, two alternating slots).
-function k_gs2!(ϵi, ϵo, r, op::Op{3}, k0::Int32)
-    TX, TY, CH = Int32(GS2_TX), Int32(GS2_TY), Int32(GS2_CH)
-    g = op.g; n1, n2, n3 = g.n; sy, sz = g.s[2], g.s[3]
-    plane = CuStaticSharedArray(Float32, (GS2_TX, GS2_TY))
-    redp = CuStaticSharedArray(Float32, (GS2_TX, GS2_TY, 2))
-
-    # ---- the column of this thread. Tiles overlap by two columns: the first and last thread
-    # in x and y hold the halo (tx=1 is the column left of the tile's first cell).
-    tx = threadIdx().x; ty = threadIdx().y
-    x = (blockIdx().x - i32)*(TX - Int32(2)) + tx
-    y = (blockIdx().y - i32)*(TY - Int32(2)) + ty
-    zfirst = Int32(2) + (blockIdx().z - i32)*CH             # the z chunk of this block
-    zlast = min(zfirst + CH - i32, n3 - i32)
-    inarray = (x <= n1) & (y <= n2)
-    # this thread writes its column: an interior cell that is not in the halo of the tile
-    writes = inarray & (x >= Int32(2)) & (x <= n1 - i32) & (y >= Int32(2)) & (y <= n2 - i32) &
-             (tx > i32) & (tx < TX) & (ty > i32) & (ty < TY)
-    # edge threads: one neighbour is outside the tile (the last active column or row, index n,
-    # has its upper neighbour outside the tile too)
-    xlo = tx == i32; xhi = (tx == TX) | (x == n1)
-    ylo = ty == i32; yhi = (ty == TY) | (y == n2)
-    x = wrapk(x, n1, op.per[1]); y = wrapk(y, n2, op.per[2])     # the cell this column stands for
-    interior = inarray & (x >= Int32(2)) & (x <= n1 - i32) & (y >= Int32(2)) & (y <= n2 - i32)
-    # offset of the neighbour outside the tile (edge threads), wrapped as nbm/nbp
-    xoff = xlo ? (op.per[1] & (x == Int32(2)) ? (n1-Int32(3)) : -i32) :
-           xhi ? (op.per[1] & (x == n1 - i32) ? -(n1-Int32(3)) : i32) : Int32(0)
-    yoff = ylo ? (op.per[2] & (y == Int32(2)) ? (n2-Int32(3))*sy : -sy) :
-           yhi ? (op.per[2] & (y == n2 - i32) ? -(n2-Int32(3))*sy : sy) : Int32(0)
-    lcol = inarray ? lin(g, (x, y, i32)) : i32               # this column at z=1
-
-    # ---- fill the registers for the first plane of the loop, z = zfirst-1
-    _, _, e_dn = gs2_ld(ϵi, r, op, inarray, lcol, zfirst - Int32(2), n3, sz)
-    r_c, f_c, e_c = gs2_ld(ϵi, r, op, inarray, lcol, zfirst - i32, n3, sz)
-    r_up, f_up, e_up = gs2_ld(ϵi, r, op, inarray, lcol, zfirst, n3, sz)
-    zw = wrapk(zfirst - i32, n3, op.per[3])
-    l = lcol + (zw - i32)*sz
-    ok = interior & (zw >= Int32(2))
-    hx = gs2_halo(ϵi, l, xoff, ok)
-    hy = gs2_halo(ϵi, l, yoff, ok)
-    red_dn2 = 0f0; red_dn = 0f0; r_dn = 0f0; f_dn = 0x00
-
-    # ---- march: red half sweep at plane z, black half sweep at plane z-1. The loop starts
-    # one plane below the chunk and ends one above, as the black sweep reads the red values
-    # of both z neighbours.
-    for z in zfirst-i32:zlast+i32
-        zw = wrapk(z, n3, op.per[3])                        # the plane z stands for
-        l = lcol + (zw - i32)*sz
-        # share this plane and, while the block synchronises, load what the next plane needs
-        @inbounds plane[tx, ty] = e_c
-        r_up2, f_up2, e_up2 = gs2_ld(ϵi, r, op, inarray, lcol, z + Int32(2), n3, sz)
-        zn = wrapk(z + i32, n3, op.per[3])
-        okn = interior & (zn >= Int32(2)) & (zn <= n3 - i32)
-        ln = lcol + (zn - i32)*sz
-        hx_up = gs2_halo(ϵi, ln, xoff, okn)
-        hy_up = gs2_halo(ϵi, ln, yoff, okn)
-        sync_threads()
-
-        # red half sweep (colour k0) at plane z: all six neighbours hold ϵ from before the sweeps
-        red_c = e_c
-        if interior & (zw >= Int32(2)) & (zw <= n3 - i32) & isodd(x + y + zw + k0)
-            xm = xlo ? hx : @inbounds(plane[tx-1, ty])
-            xp = (xhi & !xlo) ? hx : @inbounds(plane[tx+1, ty])
-            ym = ylo ? hy : @inbounds(plane[tx, ty-1])
-            yp = (yhi & !ylo) ? hy : @inbounds(plane[tx, ty+1])
-            I = (x, y, zw); o = withflag(op, f_c)
-            red_c = (r_c - offdiag_f(o, I, l, NBV(I, xm, xp, ym, yp, e_dn, e_up)))*getiD(o, l)
-        end
-        slot = (z & i32) + i32                               # alternates between planes
-        @inbounds redp[tx, ty, slot] = red_c
-        sync_threads()
-
-        # black half sweep (colour k0+1) at plane z-1: all six neighbours are red-swept. The
-        # in-plane ones come from the other slot of `redp`, written one plane ago.
-        zb = z - i32
-        if writes & (zb >= zfirst)
-            lb = lcol + (zb - i32)*sz
-            v = red_dn
-            if iseven(x + y + zb + k0)
-                below = Int32(3) - slot
-                I = (x, y, zb); o = withflag(op, f_dn)
-                nb = NBV(I, @inbounds(redp[tx-1, ty, below]), @inbounds(redp[tx+1, ty, below]),
-                         @inbounds(redp[tx, ty-1, below]), @inbounds(redp[tx, ty+1, below]), red_dn2, red_c)
-                v = (r_dn - offdiag_f(o, I, lb, nb))*getiD(o, lb)
-            end
-            @inbounds ϵo[lb] = v
-        end
-
-        # move the registers up one plane
-        red_dn2 = red_dn; red_dn = red_c
-        e_dn = e_c; e_c = e_up; e_up = e_up2
-        r_dn = r_c; r_c = r_up; r_up = r_up2
-        f_dn = f_c; f_c = f_up; f_up = f_up2
-        hx = hx_up; hy = hy_up
-    end
-    return nothing
-end
-# Each block of `k_gs2!` marches its z chunk plane by plane, so it needs many blocks per SM to
-# hide the latency; with fewer, two separate half-sweep launches are faster.
-const GS2_MIN_BLOCKS_PER_SM = Ref(16)
-gs2_blocks(g::Grid{3}) = (cld(Int(g.n[1]) - 2, GS2_TX - 2), cld(Int(g.n[2]) - 2, GS2_TY - 2), cld(Int(g.n[3]) - 2, GS2_CH))
-"Use the fused pair on this level: 3D, at least GS2_CELLS cells and GS2_MIN_BLOCKS_PER_SM blocks per SM, no odd periodic length."
-usegs2(op::Op{3}) = prod(Int.(op.g.n)) >= GS2_CELLS && !oddper(op) &&
-    prod(gs2_blocks(op.g)) >= GS2_MIN_BLOCKS_PER_SM[] * nsm()
-usegs2(op::Op) = false
-gs2!(ϵi, ϵo, r, op::Op{3}, k0) = @cuda threads=(GS2_TX, GS2_TY) blocks=gs2_blocks(op.g) k_gs2!(ϵi, ϵo, r, op, Int32(k0))
 
 # ---------------------------------------------------------------- V(1_RBGS, 2_RBGS) cycle
 # Level 1 splits the correction as `prol(cx) + δz`: the smooth coarse solution `cx` stays in
@@ -927,13 +792,6 @@ function k_prol_dz_sp!(lo, hi, ϵb, ϵr, rb, rr, regb, regr, cx, gc::Grid{D}, c:
         iD = reg ? op.iDreg : @inbounds(op.iD[l])
         @inbounds ϵr[lb] = pack16((rt - isc * od) * iD, sc)
     end
-    return nothing
-end
-# Simple prolongation `z = ϵ + prol(cx)` when coarse level uses `gs2!` for all 4 sweeps.
-function k_vprol_add!(lo, hi, zb, ϵb, cx, gc::Grid{D}, c::Per, op::Op{D}) where D
-    I, ok = cellidx(lo, hi); ok || return
-    l = lin(op.g, I)
-    @inbounds zb[l] = ϵb[l] + cx[lin(gc, down(I, c))]
     return nothing
 end
 # Pass 2 (coarse levels, Float32): fused prolongation (`ϵb + prol(cx)`) and first red GS sweep.
@@ -1265,11 +1123,6 @@ function smooth!(lv::Level{D,T}, ωd, red::RedBuf, norms::Bool=false; it=4, excl
         for i in 1:it
             launch(k_gs!, lo, hi, lv.ϵ, lv.r, op, Int32(i), false)
         end
-    elseif it == 4 && usegs2(lv.op)
-        # sweeps 1 and 2 on z (scratch during the solve), the fused pair 3,4 from z into ϵ
-        launch(k_gs!, lo, hi, lv.z, lv.r, lv.op, Int32(1), true)
-        launch(k_gs!, lo, hi, lv.z, lv.r, lv.op, Int32(2), false)
-        gs2!(lv.z, lv.ϵ, lv.r, lv.op, 3)
     else
         for i in 1:it
             launch(k_gs!, lo, hi, lv.ϵ, lv.r, lv.op, Int32(i), i==1)
@@ -1444,7 +1297,7 @@ function vrb_coarse!(p::TPoisson, l::Int, lb::Int)
         launch(k_pre_rb32!, clo, chi, coarse.x, coarse.r, coarse.op)
         if use_tiled() && D == 3
             for k0 in (Int32(2), Int32(1), Int32(2), Int32(1))
-                launch(k_vgs_s_tiled!, clo, chi, coarse.x, coarse.r, coarse.op, k0, Val(false))
+                launch(k_vgs_s_tiled!, clo, chi, coarse.x, coarse.r, coarse.op, k0)
             end
         else
             for k0 in (Int32(2), Int32(1), Int32(2), Int32(1))
@@ -1452,23 +1305,16 @@ function vrb_coarse!(p::TPoisson, l::Int, lb::Int)
             end
         end
     end
-    if usegs2(fine.op)
-        launch(k_vprol_add!, inside_lo(gf), inside_hi(gf), fine.z, fine.ϵ, coarse.x, gc, cp, fine.op)
-        gs2!(fine.z, fine.ϵ, fine.r, fine.op, 2)
-        gs2!(fine.ϵ, fine.x, fine.r, fine.op, 2)
+    if use_tiled() && D == 3
+        launch(k_vprol_red_tiled!, lo, hi, fine.z, fine.ϵ, coarse.x, gc, cp, fine.r, fine.op)
+        launch(k_vgs_s_tiled!, lo, hi, fine.z, fine.r, fine.op, Int32(1))
+        launch(k_vgs_s_tiled!, lo, hi, fine.z, fine.r, fine.op, Int32(2))
+        launch(k_vblk_coarse_tiled!, lo, hi, fine.x, fine.z, fine.r, fine.op)
     else
-        if use_tiled() && D == 3
-            pdl = is_sm90()
-            launch(k_vprol_red_tiled!, lo, hi, fine.z, fine.ϵ, coarse.x, gc, cp, fine.r, fine.op, Val(pdl); pdl=false)
-            launch(k_vgs_s_tiled!, lo, hi, fine.z, fine.r, fine.op, Int32(1), Val(pdl); pdl=pdl)
-            launch(k_vgs_s_tiled!, lo, hi, fine.z, fine.r, fine.op, Int32(2), Val(pdl); pdl=pdl)
-            launch(k_vblk_coarse_tiled!, lo, hi, fine.x, fine.z, fine.r, fine.op, Val(pdl); pdl=pdl)
-        else
-            launch(k_vprol_red!, inside_lo(gf), inside_hi(gf), fine.z, fine.ϵ, coarse.x, gc, cp, fine.r, fine.op)
-            launch(k_vgs_s!, lo, hi, fine.z, fine.r, fine.op, Int32(1))
-            launch(k_vgs_s!, lo, hi, fine.z, fine.r, fine.op, Int32(2))
-            launch(k_vblk_coarse!, inside_lo(gf), inside_hi(gf), fine.x, fine.z, fine.r, fine.op)
-        end
+        launch(k_vprol_red!, inside_lo(gf), inside_hi(gf), fine.z, fine.ϵ, coarse.x, gc, cp, fine.r, fine.op)
+        launch(k_vgs_s!, lo, hi, fine.z, fine.r, fine.op, Int32(1))
+        launch(k_vgs_s!, lo, hi, fine.z, fine.r, fine.op, Int32(2))
+        launch(k_vblk_coarse!, inside_lo(gf), inside_hi(gf), fine.x, fine.z, fine.r, fine.op)
     end
     return nothing
 end
@@ -1501,7 +1347,7 @@ function vrb_body!(p::TPoisson; fix::Bool=false, exclb::Bool=false)
         launch(k_pre_rb32!, clo, chi, c2.x, c2.r, c2.op)
         if use_tiled() && length(g1.n) == 3
             for k0 in (Int32(2), Int32(1), Int32(2), Int32(1))
-                launch(k_vgs_s_tiled!, clo, chi, c2.x, c2.r, c2.op, k0, Val(false))
+                launch(k_vgs_s_tiled!, clo, chi, c2.x, c2.r, c2.op, k0)
             end
         else
             for k0 in (Int32(2), Int32(1), Int32(2), Int32(1))
@@ -1510,12 +1356,11 @@ function vrb_body!(p::TPoisson; fix::Bool=false, exclb::Bool=false)
         end
     end
     if use_tiled() && length(g1.n) == 3
-        pdl = is_sm90()
-        launch_prol_dz_sp_tiled!(p.ϵb, p.ϵr, p.rb, p.rr, p.regb, p.regr, c2.x, g2, cp, top.r, top.op, gb, p.scd, pdl)
-        launch_vgs_sp_tiled!(p.ϵb, p.ϵr, p.rb, p.regb, top.op, gb, Int32(1), pdl)
-        launch_vgs_sp_tiled!(p.ϵr, p.ϵb, p.rr, p.regr, top.op, gb, Int32(2), pdl)
-        launch_vgs_sp_tiled!(p.ϵb, p.ϵr, p.rb, p.regb, top.op, gb, Int32(1), pdl)
-        !exclb && launch_vgs_sp_tiled!(p.ϵr, p.ϵb, p.rr, p.regr, top.op, gb, Int32(2), pdl)
+        launch_prol_dz_sp_tiled!(p.ϵb, p.ϵr, p.rb, p.rr, p.regb, p.regr, c2.x, g2, cp, top.r, top.op, gb, p.scd)
+        launch_vgs_sp_tiled!(p.ϵb, p.ϵr, p.rb, p.regb, top.op, gb, Int32(1))
+        launch_vgs_sp_tiled!(p.ϵr, p.ϵb, p.rr, p.regr, top.op, gb, Int32(2))
+        launch_vgs_sp_tiled!(p.ϵb, p.ϵr, p.rb, p.regb, top.op, gb, Int32(1))
+        !exclb && launch_vgs_sp_tiled!(p.ϵr, p.ϵb, p.rr, p.regr, top.op, gb, Int32(2))
     else
         launch(k_prol_dz_sp!, slo, shi, p.ϵb, p.ϵr, p.rb, p.rr, p.regb, p.regr, c2.x, g2, cp, top.r, top.op, gb, p.scd)
         launch(k_vgs_sp!, slo, shi, p.ϵb, p.ϵr, p.rb, p.regb, top.op, gb, Int32(1))
@@ -2236,7 +2081,7 @@ cfl!(a::TFlow, b::AbstractPoisson; Δt_max=10) = (fetch!(b.red); min(Δt_max, in
 for k in (:k_gs!, :k_incr!, :k_prol_incr!, :k_resid_src!, :k_resid_biot!, :k_proj!, :k_proj_cfl!,
           :k_incr_proj_1c!, :k_incr_proj_cfl_1c!,
           :k_pack_reg!, :k_pre_rb16_sp!, :k_pre_rb32!, :k_restrict_rb!, :k_restrict_rb_sp!,
-          :k_prol_dz_sp!, :k_vprol_red!, :k_vprol_add!, :k_vgs_s!, :k_vgs_sp!, :k_vblk_coarse!, :k_incr_dz_sp2!)
+          :k_prol_dz_sp!, :k_vprol_red!, :k_vgs_s!, :k_vgs_sp!, :k_vblk_coarse!, :k_incr_dz_sp2!)
     @eval kernel_threads(::typeof($k), ::Val{3}, ext) = ext[1]*ext[2] >= BIG_PLANE ? (32, 8, 1) : threads_for(Val(3))
     @eval shrinkable(::typeof($k)) = true
 end

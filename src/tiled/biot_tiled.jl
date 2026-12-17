@@ -162,7 +162,7 @@ end
 
 # Unified single-launch FMM over all faces of all levels 1:(nl-1).
 # Each (16, 8) block owns one 32×16 target patch (2×2 quad/thread) and stages a 40×24 source tile in SMEM.
-function k_interact_all_faces!(ω1, descs, blk_face, blk_xy, ::Val{PDL}) where PDL
+function k_interact_all_faces!(ω1, descs, blk_face, blk_xy)
     bid = blockIdx().x
     fi = @inbounds blk_face[bid]
     xy = @inbounds blk_xy[bid]
@@ -247,17 +247,15 @@ function k_interact_all_faces!(ω1, descs, blk_face, blk_xy, ::Val{PDL}) where P
     write_face_target_ptr!(ωp, ownp, base_i, sa_st, sb_st, own_base, ext_a, ta0 + i32, tb0,       na_hi, nb_hi, v10)
     write_face_target_ptr!(ωp, ownp, base_i, sa_st, sb_st, own_base, ext_a, ta0,       tb0 + i32, na_hi, nb_hi, v01)
     write_face_target_ptr!(ωp, ownp, base_i, sa_st, sb_st, own_base, ext_a, ta0 + i32, tb0 + i32, na_hi, nb_hi, v11)
-    PDL && pdl_launch_dependents()
     return nothing
 end
 
 # Symmetry image interaction sum (`m = 1 .. 2^K - 1` only) added onto m = 0 after `k_interact_all_faces!`.
-function k_interact_images!(n, tar, idx, own, ω, g::Grid{3}, top::Bool, P::Int32, imgs::NTuple{K,Int32}, ::Val{PDL}) where {K,PDL}
+function k_interact_images!(n, tar, idx, own, ω, g::Grid{3}, top::Bool, P::Int32, imgs::NTuple{K,Int32}) where K
     t = tid1() - i32
     k = (t >> trailing_zeros(P)) + i32; p = t & (P - i32)
     valid = k <= n
     kk = valid ? k : n
-    PDL && pdl_wait()
     j = @inbounds idx[kk]
     li = @inbounds tar[j]
     i = Base.udiv_int(li - i32, g.nc) + i32
@@ -288,7 +286,6 @@ function k_interact_images!(n, tar, idx, own, ω, g::Grid{3}, top::Bool, P::Int3
         @inbounds ω[li] += v
         @inbounds own[j] += v
     end
-    PDL && pdl_launch_dependents()
     return nothing
 end
 
@@ -297,70 +294,46 @@ function fmm_tiled!(b::TBiotPoisson{T,S,V,D}, ω1; update=false, graph::Bool=tru
     nl = length(ωs)
     fplan = b.fplan
     lanes = max(32768, 1024 * nsm())
-    pdl = is_sm90()
     key = (:tiled, objectid(ω1), update, update ? Tuple(nbucket(x) for x in b.nnear) : ())
     run_fmm() = begin
-        first_k = true
         if !update && fplan !== nothing
             @cuda threads=(16, 8) blocks=fplan.total_blocks k_interact_all_faces!(
-                ω1, fplan.descs, fplan.blk_face, fplan.blk_xy, Val(pdl))
-            first_k = false
+                ω1, fplan.descs, fplan.blk_face, fplan.blk_xy)
             if !isempty(b.images)
                 for l in 1:nl-1
                     n_img = length(fplan.sym_tar[l])
                     n_img == 0 && continue
                     P_img = clamp(prevpow(2, max(1, lanes ÷ n_img)), min(2^length(b.images), 32), 32)
-                    if pdl
-                        @cuda threads=256 blocks=cld(n_img * P_img, 256) dependent=true k_interact_images!(
-                            Int32(n_img), b.tar[l], fplan.sym_tar[l], b.own[l], ωs[l], b.g[l],
-                            l == 1, Int32(P_img), b.images, Val(true))
-                    else
-                        @cuda threads=256 blocks=cld(n_img * P_img, 256) k_interact_images!(
-                            Int32(n_img), b.tar[l], fplan.sym_tar[l], b.own[l], ωs[l], b.g[l],
-                            l == 1, Int32(P_img), b.images, Val(false))
-                    end
+                    @cuda threads=256 blocks=cld(n_img * P_img, 256) k_interact_images!(
+                        Int32(n_img), b.tar[l], fplan.sym_tar[l], b.own[l], ωs[l], b.g[l],
+                        l == 1, Int32(P_img), b.images)
                 end
             end
             n = length(b.tar[nl])
             if n > 0
                 P = clamp(prevpow(2, max(1, lanes ÷ n)), min(2^length(b.images), 32), 32)
-                if pdl
-                    @cuda threads=256 blocks=cld(n * P, 256) dependent=true k_interact!(
-                        Int32(n), b.tar[nl], nothing, b.own[nl], ωs[nl], b.g[nl],
-                        false, true, Int32(P), b.images, Val(true))
-                else
-                    @cuda threads=256 blocks=cld(n * P, 256) k_interact!(
-                        Int32(n), b.tar[nl], nothing, b.own[nl], ωs[nl], b.g[nl],
-                        false, true, Int32(P), b.images, Val(false))
-                end
+                @cuda threads=256 blocks=cld(n * P, 256) k_interact!(
+                    Int32(n), b.tar[nl], nothing, b.own[nl], ωs[nl], b.g[nl],
+                    false, true, Int32(P), b.images)
             end
         else
             for l in 1:nl
                 if update && length(b.tar[l]) > 0
-                    launch1(k_settar!, length(b.tar[l]), b.tar[l], ωs[l], b.own[l], Val(pdl); pdl=pdl && !first_k)
-                    first_k = false
+                    launch1(k_settar!, length(b.tar[l]), b.tar[l], ωs[l], b.own[l])
                 end
                 n = update ? b.nnear[l] : length(b.tar[l])
                 n == 0 && continue
                 nbkt = update ? nbucket(n) : n
                 P = clamp(prevpow(2, max(1, lanes ÷ nbkt)), min(2^length(b.images), 32), 32)
                 n_arg = update ? (b.bst, Int32(6 + l)) : Int32(n)
-                if pdl && !first_k
-                    @cuda threads=256 blocks=cld(nbkt * P, 256) dependent=true k_interact!(
-                        n_arg, b.tar[l], update ? b.near[l] : nothing, b.own[l], ωs[l], b.g[l],
-                        l == 1, l == nl, Int32(P), b.images, Val(true))
-                else
-                    @cuda threads=256 blocks=cld(nbkt * P, 256) k_interact!(
-                        n_arg, b.tar[l], update ? b.near[l] : nothing, b.own[l], ωs[l], b.g[l],
-                        l == 1, l == nl, Int32(P), b.images, Val(pdl))
-                end
-                first_k = false
+                @cuda threads=256 blocks=cld(nbkt * P, 256) k_interact!(
+                    n_arg, b.tar[l], update ? b.near[l] : nothing, b.own[l], ωs[l], b.g[l],
+                    l == 1, l == nl, Int32(P), b.images)
             end
         end
         for l in nl-1:-1:1
             length(b.tar[l]) == 0 && continue
-            launch1(k_project!, length(b.tar[l]), b.tar[l], ωs[l], b.g[l], ωs[l+1], b.g[l+1], Val(pdl); pdl=pdl && !first_k)
-            first_k = false
+            launch1(k_project!, length(b.tar[l]), b.tar[l], ωs[l], b.g[l], ωs[l+1], b.g[l+1])
         end
     end
     graph ? graphed_biot!(run_fmm, b.fmm_graphs, b.fmm_seen, key) : run_fmm()
@@ -376,10 +349,9 @@ function body_touches_layer(b::TBiotPoisson{T,S,V,D}) where {T,S,V,D}
 end
 
 # Low-register curl_restrict for stored velocity CuArray (1-z-plane with interior fast path).
-function k_curl_restrict_u_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ω2, g2::Grid{3}, u, g::Grid{3}, irreg2)
+function k_curl_restrict_u_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ω2, g2::Grid{3}, u, g::Grid{3})
     I2, ok = cellidx(lo, hi); ok || return
     l2 = lin(g2, I2)
-    irreg2 !== nothing && @inbounds(irreg2[l2]) == UInt8(0) && return nothing
     J0x = Int32(2) * I2[1] - Int32(2)
     J0y = Int32(2) * I2[2] - Int32(2)
     J0z = Int32(2) * I2[3] - Int32(2)
@@ -445,11 +417,10 @@ end
 
 # Low-register curl_restrict for unprojected UC(u, p, op, dt): interior fast path via axis_dsum2 (`0 B` local), boundary fallback via 8-cell loop.
 function k_curl_restrict_uc_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ω2, g2::Grid{3},
-                                     u, p, op::Op{3}, dt, irreg2)
+                                     u, p, op::Op{3}, dt)
     I2, ok = cellidx(lo, hi); ok || return
-    l2 = lin(g2, I2)
-    irreg2 !== nothing && @inbounds(irreg2[l2]) == UInt8(0) && return nothing
     g = op.g
+    l2 = lin(g2, I2)
     J0x = Int32(2) * I2[1] - Int32(2)
     J0y = Int32(2) * I2[2] - Int32(2)
     J0z = Int32(2) * I2[3] - Int32(2)
@@ -490,12 +461,11 @@ function k_curl_restrict_uc_tiled!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ω2
     return nothing
 end
 
-function body_ω_proj!(b::TBiotPoisson{T,S,V,3}, u_proj; skip_reg=true) where {T,S,V}
+function body_ω_proj!(b::TBiotPoisson{T,S,V,3}, u_proj) where {T,S,V}
     g = b.g
     lo, hi = clip(b.boxes[2]..., inside_lo(g[2]), inside_hi(g[2]))
     if all(d -> lo[d] <= hi[d], 1:3)
-        ir = skip_reg ? b.irreg2 : nothing
-        launch(k_curl_restrict_u_tiled!, lo, hi, b.ω[1], g[2], u_proj, g[1], ir)
+        launch(k_curl_restrict_u_tiled!, lo, hi, b.ω[1], g[2], u_proj, g[1])
     end
     for l in 3:length(g)
         lo, hi = clip(b.boxes[l]..., inside_lo(g[l]), inside_hi(g[l]))
@@ -572,9 +542,8 @@ function k_incr_proj_biot!(lo::NTuple{3,Int32}, hi::NTuple{3,Int32}, ps, pm, r, 
     return nothing
 end
 
-function k_project_uv1!(n, tar, uv1, own1, g::Grid{3}, b, gc::Grid{3}, ::Val{PDL}) where PDL
+function k_project_uv1!(n, tar, uv1, own1, g::Grid{3}, b, gc::Grid{3})
     k = tid1(); k <= n || return
-    PDL && pdl_wait()
     li = @inbounds tar[k]
     i = Base.udiv_int(li - i32, g.nc) + i32
     l = li - (i - i32) * g.nc
@@ -585,7 +554,6 @@ function k_project_uv1!(n, tar, uv1, own1, g::Grid{3}, b, gc::Grid{3}, ::Val{PDL
     dj = pstep(I, j, gc) * sel(gc.s, j); dk = pstep(I, kk, gc) * sel(gc.s, kk)
     @inbounds v = 0.015625f0 * (9f0 * b[lc] + 3f0 * b[lc + dj] + 3f0 * b[lc + dk] + b[lc + dj + dk])
     @inbounds uv1[k] = own1[k] + v
-    PDL && pdl_launch_dependents()
     return nothing
 end
 
@@ -621,35 +589,24 @@ function fmm_update_uv1_raw!(b::TBiotPoisson)
     ωs = b.ω
     nl = length(ωs) + 1
     lanes = max(32768, 1024 * nsm())
-    pdl = is_sm90()
-    first_k = true
     for l in 2:nl
         ωl = ωs[l - 1]
         if length(b.tar[l]) > 0
-            launch1(k_settar!, length(b.tar[l]), b.tar[l], ωl, b.own[l], Val(pdl); pdl=pdl && !first_k)
-            first_k = false
+            launch1(k_settar!, length(b.tar[l]), b.tar[l], ωl, b.own[l])
         end
         n = b.nnear[l]
         n == 0 && continue
         nbkt = nbucket(n)
         P = clamp(prevpow(2, max(1, lanes ÷ nbkt)), min(2^length(b.images), 32), 32)
-        if pdl && !first_k
-            @cuda threads=256 blocks=cld(nbkt * P, 256) dependent=true k_interact!(
-                (b.bst, Int32(6 + l)), b.tar[l], b.near[l], b.own[l], ωl, b.g[l],
-                false, l == nl, Int32(P), b.images, Val(true))
-        else
-            @cuda threads=256 blocks=cld(nbkt * P, 256) k_interact!(
-                (b.bst, Int32(6 + l)), b.tar[l], b.near[l], b.own[l], ωl, b.g[l],
-                false, l == nl, Int32(P), b.images, Val(pdl))
-        end
-        first_k = false
+        @cuda threads=256 blocks=cld(nbkt * P, 256) k_interact!(
+            (b.bst, Int32(6 + l)), b.tar[l], b.near[l], b.own[l], ωl, b.g[l],
+            false, l == nl, Int32(P), b.images)
     end
     for l in nl-1:-1:2
         length(b.tar[l]) == 0 && continue
-        launch1(k_project!, length(b.tar[l]), b.tar[l], ωs[l - 1], b.g[l], ωs[l], b.g[l+1], Val(pdl); pdl=pdl && !first_k)
-        first_k = false
+        launch1(k_project!, length(b.tar[l]), b.tar[l], ωs[l - 1], b.g[l], ωs[l], b.g[l+1])
     end
-    launch1(k_project_uv1!, length(b.tar[1]), b.tar[1], b.uv1, b.own[1], b.g[1], ωs[1], b.g[2], Val(pdl); pdl=pdl && !first_k)
+    launch1(k_project_uv1!, length(b.tar[1]), b.tar[1], b.uv1, b.own[1], b.g[1], ωs[1], b.g[2])
 end
 function fmm_update_uv1!(b::TBiotPoisson)
     key = (:uv1, Tuple(nbucket(x) for x in b.nnear))
@@ -682,7 +639,7 @@ function biot_1c_spec!(a::TFlow{3,T}, b::TBiotPoisson, w::Int, t, dt::T, idt::T,
         end
         finish!(red, nb1, red.s, red.m, SLOT_R)
         # `lv.z` holds new p, `a.f` holds projected velocity u - dt*L∇p, and !body_touches_layer(b).
-        body_ω_proj!(b, a.f; skip_reg=true)
+        body_ω_proj!(b, a.f)
         fmm_update_uv1_raw!(b)
         list_norms!(b, b.B, lv.r, SLOT_B_BEFORE)
         nb = cld(nt, 256); checkcap(red, nb)

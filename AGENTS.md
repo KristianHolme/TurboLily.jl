@@ -4,9 +4,9 @@ CUDA-only, Float32 rewrite of the WaterLily time step and the BiotSavartBCs proj
 
 ## Layout
 
-- `src/`: `flow.jl` (momentum step), `poisson.jl` (multigrid), `biot.jl` (Biot-Savart FMM), `measure.jl`, `util.jl` (reductions, index helpers), and `src/tiled/` (`tiled.jl`, `mom_tiled.jl`, `poisson_tiled.jl`, `biot_tiled.jl`, `ptx.jl`).
+- `src/`: `flow.jl` (momentum step), `poisson.jl` (multigrid), `biot.jl` (Biot-Savart FMM), `measure.jl`, `util.jl` (reductions, index helpers), and `src/tiled/` (`tiled.jl`, `mom_tiled.jl`, `poisson_tiled.jl`, `biot_tiled.jl`).
 - `test/runtests.jl`: steps every case side by side with WaterLily / BiotSavartBCs on CPU and requires agreement to the solver tolerance, on both backends (`:generic` and `:tiled`, forced on any GPU; `TURBOLILY_TEST_BACKENDS=generic` limits it). Also checks that repeated runs give the same bits (Biot-Savart cases: to a tolerance, its boundary update uses float atomics). Needs a GPU. Helpers and case constructors are in `test/setup.jl`. To run a single test file, use `using TestEnv; TestEnv.activate()`.
-- `test/long_tests.jl` (optional, `Pkg.test(test_args=["long"])` or `julia --project test/long_tests.jl`): every comparison case at `tol=1e-5` over more steps; velocity within max(1e-4, 4× a 1e-6-perturbed WaterLily run). Run it after solver changes.
+- `test/long_tests.jl` (optional, `Pkg.test(test_args=["long"])` or `julia --project test/long_tests.jl`): 21 comparison cases (WaterLily and BiotSavartBCs) at `tol=1e-5` over 6–40 steps; velocity within max(1e-4, 4× a 1e-6-perturbed reference run) (3e-4 floor for 2D periodic y) and pressure within max(5e-3, 4×). Run it after solver changes.
 - `test/waterlily_suite.jl`: WaterLily's simulation-level tests (analytic checks) on `TurboLily.Simulation`.
 - `test/mutation/`: mutation testing (`run_mutants.jl` applies each bug in `mutants.toml` to a scratch worktree and runs the suite; `report.jl` summarizes). Never point it at a checkout with work in progress. See `TESTING.md`.
 - `scripts/`: public benchmark, validation, and analysis scripts (`scripts/validation/` for single-run validation, multi-seed ensembles, and symmetric TGV; `scripts/speedup-attribution/` for phase attribution and Roofline capture; `scripts/analysis/` for CPU-only plotting).
@@ -19,7 +19,7 @@ CUDA-only, Float32 rewrite of the WaterLily time step and the BiotSavartBCs proj
 
 ## Kernel lessons
 
-Before changing CUDA kernels, block shapes, or PTX hints, read `KERNEL_LESSONS.md`.
+Before changing CUDA kernels or block shapes, read `KERNEL_LESSONS.md`.
 
 After every kernel change, run `test/runtests.jl` against the reference codes.
 

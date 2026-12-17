@@ -33,7 +33,6 @@ mutable struct TBiotPoisson{T,S,V,D,P<:TPoisson,W,G,K} <: AbstractPoisson{T,S,V}
     boxes :: Vector{Tuple{NTuple{D,Int},NTuple{D,Int}}}   # per level (lo,hi) body box (empty box: lo > hi)
     bst :: CuVector{Int32}            # [box lo, box hi, near count per level]
     images :: NTuple{K,Int32}         # symmetry planes (faces ±j) with image vortices
-    irreg2 :: CuArray{UInt8,D}        # level-2 mask: 1 where any 4×4 fine neighbor has `!isreg`
     fmm_graphs :: Dict{Any,Any}       # cached CUDA graphs for `fmm!`
     fmm_seen :: Set{Any}
     pflow_graphs :: Dict{UInt,Any}    # cached CUDA graphs for `pflowBC!`
@@ -110,15 +109,14 @@ function TBiotPoisson(flow::TFlow{D,T}; nonbiotfaces=(), fmm=true, symmetry=()) 
         CuVector{Int32}(B), own,
         [CuVector{Int32}(undef, length(t)) for t in tar], zeros(Int, nl), Tuple{NTuple{D,Int},NTuple{D,Int}}[],
         CuVector{Int32}(undef, 6 + nl), Int32.(Tuple(symmetry)),
-        CUDA.zeros(UInt8, Int.(g[2].n)), Dict{Any,Any}(), Set{Any}(), Dict{UInt,Any}(), Set{UInt}(),
+        Dict{Any,Any}(), Set{Any}(), Dict{UInt,Any}(), Set{UInt}(),
         Dict{Any,Any}(), Set{Any}(), CUDA.zeros(Float32, 8),
         CuVector{Float32}(undef, length(tar[1])), cslabs, fplan,
         Int8(0), Int8(0), false, 0f0)
     body_box!(b)
-    mark_irreg2!(b)
     return b
 end
-WaterLily.update!(b::TBiotPoisson) = (WaterLily.update!(b.pois); body_box!(b); mark_irreg2!(b))
+WaterLily.update!(b::TBiotPoisson) = (WaterLily.update!(b.pois); body_box!(b))
 Base.getproperty(b::TBiotPoisson, s::Symbol) = s === :levels ? getfield(b, :pois).levels : getfield(b, s)
 
 # Body box (BiotSavartBCs.transition_box): the cells with 0 < L < 1 on some face, grown by one
@@ -256,44 +254,10 @@ end
     dac = 0.25f0*((c01 + c11 - c00 - c10) + (S(Int32(0), Int32(2)) + S(i32, Int32(2)) - S(Int32(0), -i32) - S(i32, -i32)))
     return dab, dac
 end
-function k_mark_irreg2!(lo, hi, irreg2, g2::Grid{D}, op::Op{D}) where D
-    Ic, ok = cellidx(lo, hi); ok || return
-    g = op.g
-    J0 = ntuple(d-> Int32(2)*Ic[d] - Int32(2), Val(D))
-    ir = false
-    if D == 3
-        for dk in Int32(-1):Int32(2)
-            k = clamp(J0[3] + dk, i32, g.n[3]); lk = (k - i32)*g.s[3]
-            for dj in Int32(-1):Int32(2)
-                j = clamp(J0[2] + dj, i32, g.n[2]); lj = (j - i32)*g.s[2] + lk
-                for di in Int32(-1):Int32(2)
-                    i = clamp(J0[1] + di, i32, g.n[1])
-                    ir |= !isreg(op, i + lj)
-                end
-            end
-        end
-    else
-        for dj in Int32(-1):Int32(2)
-            j = clamp(J0[2] + dj, i32, g.n[2]); lj = (j - i32)*g.s[2]
-            for di in Int32(-1):Int32(2)
-                i = clamp(J0[1] + di, i32, g.n[1])
-                ir |= !isreg(op, i + lj)
-            end
-        end
-    end
-    @inbounds irreg2[lin(g2, Ic)] = ir ? UInt8(1) : UInt8(0)
-    return nothing
-end
-function mark_irreg2!(b::TBiotPoisson)
-    lo, hi = clip(b.boxes[2]..., inside_lo(b.g[2]), inside_hi(b.g[2]))
-    all(d-> lo[d] <= hi[d], 1:length(lo)) || return
-    launch(k_mark_irreg2!, lo, hi, b.irreg2, b.g[2], b.levels[1].op)
-end
 # level-2 vorticity = Σ over the 2ᵈ fine cells of the level-1 curl (zero outside buff=2)
-function k_curl_restrict!(lo, hi, ω2, g2::Grid{D}, u, g::Grid{D}, irreg2) where D
+function k_curl_restrict!(lo, hi, ω2, g2::Grid{D}, u, g::Grid{D}) where D
     I, ok = cellidx(lo, hi); ok || return
     l2 = lin(g2, I)
-    irreg2 !== nothing && @inbounds(irreg2[l2]) == UInt8(0) && return nothing
     J0 = ntuple(d-> Int32(2)*I[d] - Int32(2), Val(D))
     if D == 3 && (J0[1] >= Int32(3)) & (J0[1] <= g.n[1] - Int32(3)) &
                  (J0[2] >= Int32(3)) & (J0[2] <= g.n[2] - Int32(3)) &
@@ -380,12 +344,12 @@ function fill_ω!(b::TBiotPoisson{T,S,V,D}, ω1, u) where {T,S,V,D}
     launch_curl_slabs!(b.curl_slabs, ω1, u, g[1])
     if use_tiled() && D == 3
         if u isa UC
-            launch(k_curl_restrict_uc_tiled!, inside_lo(g[2]), inside_hi(g[2]), b.ω[1], g[2], u.u, u.p, u.op, Float32(u.dt), nothing)
+            launch(k_curl_restrict_uc_tiled!, inside_lo(g[2]), inside_hi(g[2]), b.ω[1], g[2], u.u, u.p, u.op, Float32(u.dt))
         else
-            launch(k_curl_restrict_u_tiled!, inside_lo(g[2]), inside_hi(g[2]), b.ω[1], g[2], u, g[1], nothing)
+            launch(k_curl_restrict_u_tiled!, inside_lo(g[2]), inside_hi(g[2]), b.ω[1], g[2], u, g[1])
         end
     else
-        launch(k_curl_restrict!, inside_lo(g[2]), inside_hi(g[2]), b.ω[1], g[2], u, g[1], nothing)
+        launch(k_curl_restrict!, inside_lo(g[2]), inside_hi(g[2]), b.ω[1], g[2], u, g[1])
     end
 end
 
@@ -422,7 +386,6 @@ end
 # Sum over the source box olo:ohi minus the hole ilo:ihi (no hole on the top level). Each
 # x-line is split around the hole so the inner loop has no branch.
 # Lane p of P handles the outer rows p, p+P, …
-@inline rsqrt_approx(x::Float32) = ccall("llvm.nvvm.rsqrt.approx.ftz.f", llvmcall, Float32, (Float32,), x)
 @inline function boxsum3(i::Int32, x::NTuple{3}, ω, g::Grid{3}, olo, ohi, ilo, ihi, top::Bool, p::Int32, P::Int32)
     j = i % Int32(3) + i32
     k = (i + i32) % Int32(3) + i32
@@ -448,7 +411,7 @@ end
             s1 = a
             while s1 <= b
                 r1 = x[1] - s1
-                ir = rsqrt_approx(fma(r1, r1, r23))
+                ir = @fastmath inv(sqrt(fma(r1, r1, r23)))
                 @inbounds wj = ω[ls + s1 + cj]
                 @inbounds wk = ω[ls + s1 + ck]
                 rk = i == i32 ? r3 : (i == Int32(2) ? r1 : r2)
@@ -532,8 +495,7 @@ end
 @inline read_n(n::Int32) = n
 @inline read_n(cs::Tuple) = @inbounds cs[1][cs[2]]
 @inline nbucket(n::Int) = n <= 0 ? 0 : max(256, nextpow(2, n))
-function k_interact!(n_arg, tar, idx, own, ω, g::Grid{D}, top::Bool, bottom::Bool, P::Int32, imgs::NTuple{K,Int32}, ::Val{PDL}) where {D,K,PDL}
-    PDL && pdl_wait()
+function k_interact!(n_arg, tar, idx, own, ω, g::Grid{D}, top::Bool, bottom::Bool, P::Int32, imgs::NTuple{K,Int32}) where {D,K}
     n = read_n(n_arg)
     n <= Int32(0) && return nothing
     t = tid1() - i32
@@ -572,7 +534,6 @@ function k_interact!(n_arg, tar, idx, own, ω, g::Grid{D}, top::Bool, bottom::Bo
         @inbounds ω[li] = v
         @inbounds own[j] = v
     end
-    PDL && pdl_launch_dependents()
     return nothing
 end
 @inline sel(t::NTuple{3,Int32}, j) = j == i32 ? t[1] : j == Int32(2) ? t[2] : t[3]
@@ -583,9 +544,8 @@ end
     return (Ij & i32) == i32 ? ((Ij >> i32) == sel(gc.n, j) - Int32(2) ? Int32(0) : i32) :
                                ((Ij >> i32) == i32 ? Int32(0) : -i32)
 end
-function k_project!(n, tar, a, g::Grid{D}, b, gc::Grid{D}, ::Val{PDL}) where {D,PDL}
+function k_project!(n, tar, a, g::Grid{D}, b, gc::Grid{D}) where D
     k = tid1(); k <= n || return
-    PDL && pdl_wait()
     li = @inbounds tar[k]
     i = Base.udiv_int(li - i32, g.nc) + i32
     l = li - (i-i32)*g.nc
@@ -602,7 +562,6 @@ function k_project!(n, tar, a, g::Grid{D}, b, gc::Grid{D}, ::Val{PDL}) where {D,
         @inbounds v = 0.125f0*(3f0*b[lc] + b[lc+dj])
     end
     @inbounds a[li] += v
-    PDL && pdl_launch_dependents()
     return nothing
 end
 """
@@ -623,7 +582,7 @@ function fmm!(b::TBiotPoisson{T,S,V,D}, ω1; update=false, graph::Bool=true) whe
     key = (objectid(ω1), update, update ? Tuple(nbucket(x) for x in b.nnear) : ())
     run_fmm() = begin
         for l in 1:nl
-            update && launch1(k_settar!, length(b.tar[l]), b.tar[l], ωs[l], b.own[l], Val(false))
+            update && launch1(k_settar!, length(b.tar[l]), b.tar[l], ωs[l], b.own[l])
             n = update ? b.nnear[l] : length(b.tar[l])
             n == 0 && continue
             nbkt = update ? nbucket(n) : n
@@ -631,20 +590,18 @@ function fmm!(b::TBiotPoisson{T,S,V,D}, ω1; update=false, graph::Bool=true) whe
             # per target, and at least one per image sum, which keeps the sources per warp small
             P = clamp(prevpow(2, max(1, 32768 ÷ nbkt)), min(2^length(b.images), 16), 16)
             n_arg = update ? (b.bst, Int32(6 + l)) : Int32(n)
-            @cuda threads=256 blocks=cld(nbkt*P, 256) k_interact!(n_arg, b.tar[l], update ? b.near[l] : nothing, b.own[l], ωs[l], b.g[l], l == 1, l == nl, Int32(P), b.images, Val(false))
+            @cuda threads=256 blocks=cld(nbkt*P, 256) k_interact!(n_arg, b.tar[l], update ? b.near[l] : nothing, b.own[l], ωs[l], b.g[l], l == 1, l == nl, Int32(P), b.images)
         end
         for l in nl-1:-1:1
-            launch1(k_project!, length(b.tar[l]), b.tar[l], ωs[l], b.g[l], ωs[l+1], b.g[l+1], Val(false))
+            launch1(k_project!, length(b.tar[l]), b.tar[l], ωs[l], b.g[l], ωs[l+1], b.g[l+1])
         end
     end
     graph ? graphed_biot!(run_fmm, b.fmm_graphs, b.fmm_seen, key) : run_fmm()
 end
 # a[tar[k]] = s[k]
-function k_settar!(n, tar, a, s, ::Val{PDL}) where PDL
+function k_settar!(n, tar, a, s)
     k = tid1(); k <= n || return
-    PDL && pdl_wait()
     @inbounds a[tar[k]] = s[k]
-    PDL && pdl_launch_dependents()
     return nothing
 end
 
@@ -732,7 +689,7 @@ Recompute ω of `u - Δt·L∇p` in the body box on every level (BiotSavartBCs.b
 the layer, level 2 from the fine curls, levels ≥3 restricted. With `full`, levels ≥3 are
 restricted everywhere, after `fill_ω!` has written levels 1 and 2.
 """
-function body_ω!(b::TBiotPoisson{T,S,V,D}, ω1, u, p, dt; full=false, skip_reg=false) where {T,S,V,D}
+function body_ω!(b::TBiotPoisson{T,S,V,D}, ω1, u, p, dt; full=false) where {T,S,V,D}
     g = b.g; U = UC(u, p, b.levels[1].op, dt); w = layer_width(Val(D))
     lo, hi = clip(b.boxes[1]..., ntuple(_->3, D), ntuple(d->Int(g[1].n[d])-2, D))
     if all(d-> lo[d] <= hi[d], 1:D) && any(d-> lo[d] <= w || hi[d] >= Int(g[1].n[d]) - w + 1, 1:D)
@@ -740,11 +697,10 @@ function body_ω!(b::TBiotPoisson{T,S,V,D}, ω1, u, p, dt; full=false, skip_reg=
     end
     lo, hi = clip(b.boxes[2]..., inside_lo(g[2]), inside_hi(g[2]))
     if all(d-> lo[d] <= hi[d], 1:D)
-        ir = skip_reg ? b.irreg2 : nothing
         if use_tiled() && D == 3
-            launch(k_curl_restrict_uc_tiled!, lo, hi, b.ω[1], g[2], u, p, b.levels[1].op, dt isa AbstractArray ? dt : Float32(dt), ir)
+            launch(k_curl_restrict_uc_tiled!, lo, hi, b.ω[1], g[2], u, p, b.levels[1].op, dt isa AbstractArray ? dt : Float32(dt))
         else
-            launch(k_curl_restrict!, lo, hi, b.ω[1], g[2], U, g[1], ir)
+            launch(k_curl_restrict!, lo, hi, b.ω[1], g[2], U, g[1])
         end
     end
     for l in 3:length(g)
@@ -835,7 +791,7 @@ function WaterLily.mom_project!(a::TFlow{D,T}, b::TBiotPoisson, w::Int, t; cfl=f
                                  Float32(U[1]), Float32(U[2]), Float32(U[3]), -1f0)
         run_pre(graphed) = begin
             fill_ω!(b, a.f, a.u)
-            body_ω!(b, a.f, a.u, a.p, b.sparams; full=true, skip_reg=true)
+            body_ω!(b, a.f, a.u, a.p, b.sparams; full=true)
             fmm!(b, a.f; graph=graphed)
             launch1(k_biotbc!, nt, tar1, b.tadj, a.u, a.f, top.r, b.sparams, g, false)
             nb = if a.Vzero
@@ -861,7 +817,7 @@ function WaterLily.mom_project!(a::TFlow{D,T}, b::TBiotPoisson, w::Int, t; cfl=f
         fill!(b.pois.ωd, 1)
         # vorticity of u - Δt·L∇p, Biot-Savart boundary velocity
         fill_ω!(b, a.f, a.u)
-        body_ω!(b, a.f, a.u, a.p, dt; full=true, skip_reg=true)
+        body_ω!(b, a.f, a.u, a.p, dt; full=true)
         fmm!(b, a.f)
         launch1(k_biotbc!, nt, tar1, b.tadj, a.u, a.f, top.r, U, g, false)
         # residual r = (div(u) - δv·div(V))/Δt - A p (Σr in SLOT_RSUM, non-boundary norms in SLOT_BIOT_R0)
@@ -895,7 +851,7 @@ function WaterLily.mom_project!(a::TFlow{D,T}, b::TBiotPoisson, w::Int, t; cfl=f
         r₁mg, r∞in = getsum(red, SLOT_R), getmax(red, SLOT_R)   # max over cells away from the boundary
         # Biot-Savart update of the boundary velocity with the current p
         if use_tiled() && D == 3
-            body_ω!(b, a.f, a.u, a.p, b.sparams; skip_reg=true)
+            body_ω!(b, a.f, a.u, a.p, b.sparams)
             okey = (:outer_biot, objectid(a.u), objectid(a.f), objectid(top.r),
                     Tuple(nbucket(x) for x in b.nnear))
             graphed_biot!(b.spec_graphs, b.spec_seen, okey) do
@@ -908,7 +864,7 @@ function WaterLily.mom_project!(a::TFlow{D,T}, b::TBiotPoisson, w::Int, t; cfl=f
                 list_norms!(b, b.B, top.r, SLOT_B_AFTER)
             end
         else
-            body_ω!(b, a.f, a.u, a.p, dt; skip_reg=true)
+            body_ω!(b, a.f, a.u, a.p, dt)
             fmm!(b, a.f; update=true)
             list_norms!(b, b.B, top.r, SLOT_B_BEFORE)
             nb = cld(nt, 256); checkcap(red, nb)

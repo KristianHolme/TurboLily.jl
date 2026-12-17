@@ -18,8 +18,8 @@ sim_step!(bsim, 10; remeasure=false)
 using Pkg; Pkg.add(url="https://github.com/KristianHolme/TurboLily.jl")
 ```
 
-Requires WaterLily 1.12 and BiotSavartBCs 1.2. Tested with Julia 1.13, CUDA.jl 6.6 and
-KernelAbstractions 0.10 on RTX 2080 Ti and A10. Benchmarked on GH200, A100 and A10 (RTX 3090 and P100 were only in earlier benchmarks).
+Requires WaterLily `~1.12` and BiotSavartBCs `~1.2`. Tested with Julia 1.13, CUDA.jl 6.6 and
+KernelAbstractions 0.10 on RTX 2080 Ti, A10, and GH200. The benchmark and validation results in the manuscript were produced at tag `paper-results-a6895d2` (`git checkout paper-results-a6895d2`; RTX 3090 and P100 were only in earlier benchmarks).
 
 ## Limitations
 
@@ -166,8 +166,7 @@ it breaks.
 - TurboLily: `fill_ω!` launches `k_curl_slabs!` over the boundary slabs and `body_ω!` uses
   `k_curl_layer!` over the clipped body box, writing the level-1 curl only within 6 (3D) or
   10 (2D) cells of a domain face, while `k_curl_restrict!` sums level 2 directly from the curl
-  of `u`. In `body_ω!`, level-2 cells whose 4×4×4 fine stencil is all regular (`irreg2`) are
-  skipped.
+  of `u`.
 - Relies on: level-1 targets read sources at most 3 (3D) or 7 (2D) cells from the face (if `close`
   or the level-1 source range changes, `layer_width` must follow), and `curl(L_reg ∇p) ≡ 0`.
 - Saves: 0.69 ms (4.6 ms).
@@ -227,9 +226,7 @@ it breaks.
   `fill!`, `accelerate!` and two for `BDIM!`.
 - One kernel per phase: each thread computes the fluxes through its 2·D faces for all components,
   the acceleration and `u⁰ + Δt·r`. A face flux is computed by both neighbours, not stored.
-- In 3D with `quick`, `quick_fast` uses 3 min/max operations via `@fastmath` instead of 8 (while
-  `Val(corr)`/`Val(same_u)` specialization drove the original speedup; isolated ablations of
-  `quick_fast` alone measure `-0.1%` to `+0.6%` on `sim_step!` across GPUs). The upwind stencil is
+- 3D momentum kernels specialize `Val(corr)` and `Val(same_u)` and use `WaterLily.quick`. The upwind stencil is
   selected before `λ`, with both far values loaded before the selection.
 - The core kernel covers the full x range with a branch-free boundary flux; periodic flags and
   strides are type parameters (64 registers). The y and z boundary layers are one thin kernel.
@@ -266,7 +263,7 @@ vorticity takes 0.06 ms (0.24 ms) vs 0.08 ms (0.40 ms) in BSBC, and a later FMM 
 0.07 ms (0.22 ms) vs 0.69 ms (1.27 ms) in BSBC:
 - Each source x-line is split around the near-field hole (no exclusion test, same summation
   order), the target component is a compile-time constant in 2D (`boxsum`), and 3D `:generic`
-  uses `rsqrt_approx` for 1/r³ (2D uses `inv(r²)`, 3D `:tiled` uses precomputed `Wa`/`Wb`
+  uses `@fastmath inv(sqrt)` for 1/r³ (2D uses `inv(r²)`, 3D `:tiled` uses precomputed `Wa`/`Wb`
   tables).
 - On coarse levels up to 16 threads share one target.
 - The boundary kernel (`k_biotbc2!`) also updates the adjacent residual and sums the flux change,
@@ -296,11 +293,10 @@ vorticity takes 0.06 ms (0.24 ms) vs 0.08 ms (0.40 ms) in BSBC, and a later FMM 
 - Momentum (`src/tiled/mom_tiled.jl`): `(32, 8)` z-marching shared-memory tile (`k_momc_tiled!`) keeps a 3-plane velocity ring in registers, shifts x-fluxes via warp shuffle, and handles x-boundary fluxes in-core without separate x-slab launches.
 - Multigrid & projection (`src/tiled/poisson_tiled.jl`): vectorized `Float16x2` (`k_prol_dz_sp2x_tiled!`, `k_vgs_sp2x_tiled!`) and `Float16x4` (`k_vgs_sp4x_tiled!` on `nx_half >= 128` for `sm_90+`) level-1 sweeps, x-paired coarse Float32 kernels (`k_restrict_rb_coarse_tiled!`, `k_vgs_s_tiled!`, `k_vprol_red_tiled!`, `k_vblk_coarse_tiled!`), non-deforming z-ring `k_resid_biot_zring_tiled!`, and `k_proj_cfl_tiled!` on `sm_90+`.
 - Biot-Savart & CUDA graphs (`src/tiled/biot_tiled.jl`): precomputed translation-invariant FMM weight tables (`Wa`/`Wb`) and unified SMEM target-quad FMM (`k_interact_all_faces!` plus `k_interact_images!` for symmetry planes), 1-z-plane curl restriction (`k_curl_restrict_u_tiled!`, `k_curl_restrict_uc_tiled!`), speculative 1-cycle Biot-Savart update+projection (`biot_1c_spec!`), and unified half-step CUDA graphs capturing momentum, projection, and multigrid from a device scalar parameter buffer.
-- Memory hints & PDL (`src/tiled/ptx.jl`): `sm_80+` PTX cache-policy loads/stores (`gload`/`gstore!`) and `sm_90+` programmatic dependent launch (`pdl_wait`/`pdl_launch_dependents`).
 
 ### 3. Where results differ from the reference
 
-**3.1 Rounding.** Block-wise reductions, `rsqrt_approx`, 3D `quick_fast` (`@fastmath`), the FMM
+**3.1 Rounding.** Block-wise reductions, `@fastmath inv(sqrt)` in 3D `:generic` FMM, the FMM
 summation order, and physical-unit scaling (1.3) change the order of operations. 3D flows amplify
 this as they amplify a 1e-6 perturbation of the reference (see Validation).
 - Pressure in cells cut by the body can differ by up to 0.1, as between two reference runs;

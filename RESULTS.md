@@ -1,6 +1,8 @@
 # Benchmarks
 
-## Current benchmarks (`a6895d2`)
+> The benchmark results reported in the manuscript were produced at tag `paper-results-a6895d2` (`git checkout paper-results-a6895d2`).
+
+## Paper benchmarks (`a6895d2`)
 
 GPU cases of [WaterLily-Benchmarks](https://github.com/WaterLily-jl/WaterLily-Benchmarks)
 (`src/cases.jl` at f6034df) in 3D, each case in its own process from a developed-flow checkpoint,

@@ -9,6 +9,7 @@
 # TURBOLILY_BACKEND=generic|tiled forces TurboLily's backend (default: auto).
 # Output: $TURBOLILY_VALIDATION_DIR (default scripts/validation/runs)/CASE_CODE[_BACKEND]_sSCALE.jld2.
 using TurboLily, WaterLily, BiotSavartBCs, CUDA, JLD2, Dates
+include(joinpath(@__DIR__, "..", "common.jl"))
 include(joinpath(@__DIR__, "cases.jl"))
 
 case, code = ARGS[1], ARGS[2]
@@ -49,11 +50,17 @@ end
 CUDA.synchronize(); wall = time() - t0
 
 ## save
-commit = try readchomp(`git -C $(@__DIR__) rev-parse --short HEAD`) catch; "" end
-dirty = try !isempty(readchomp(`git -C $(@__DIR__) status --porcelain --untracked-files=no -- ../../src`)) catch; false end
+prov = save_provenance(
+    outdir;
+    prefix = tag,
+    env_dir = @__DIR__,
+    extra = Dict("script" => "scripts/validation/run.jl", "case" => case, "code" => code, "backend" => backend, "scale" => scale),
+)
+tl = prov["turbolily"]
+commit = tl["commit"] * (tl["dirty"] ? "-dirty" : "")
 jldsave(joinpath(outdir, tag * ".jld2"); case, code, backend, scale, t=ts, vals=reduce(hcat, vals),
     steps=nsteps, wall, kind=cs.kind, D=cs.D, window=cs.window, dims=size(sim.flow.p),
-    gpu=CUDA.name(CUDA.device()), commit=commit * (dirty ? "-dirty" : ""), date=string(now()),
+    gpu=CUDA.name(CUDA.device()), commit, date=string(now()), provenance=prov,
     versions=Dict("TurboLily" => string(pkgversion(TurboLily)), "WaterLily" => string(pkgversion(WaterLily)),
         "BiotSavartBCs" => string(pkgversion(BiotSavartBCs)), "CUDA" => string(pkgversion(CUDA))))
 @info "done $tag" wall steps=nsteps[end]

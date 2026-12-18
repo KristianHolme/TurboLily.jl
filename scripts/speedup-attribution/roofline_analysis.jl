@@ -4,6 +4,7 @@
 #
 #   julia --project=scripts/analysis scripts/speedup-attribution/roofline_analysis.jl [RESDIR] [FIGDIR] [TABDIR]
 using DataFrames, CairoMakie, Statistics, Printf
+include(joinpath(@__DIR__, "..", "common.jl"))
 
 function parse_csv_line(line::AbstractString)
     fields = String[]
@@ -55,8 +56,8 @@ function writecsv_df(path, df::DataFrame)
 end
 
 resdir = length(ARGS) >= 1 ? ARGS[1] : joinpath(@__DIR__, "data", "roofline")
-figdir = length(ARGS) >= 2 ? ARGS[2] : joinpath(@__DIR__, "figures")
-tabdir = length(ARGS) >= 3 ? ARGS[3] : joinpath(@__DIR__, "..", "..", "data", "speedup-attribution")
+figdir = length(ARGS) >= 2 ? ARGS[2] : default_figdir(joinpath("figures", "v1"))
+tabdir = length(ARGS) >= 3 ? ARGS[3] : default_datadir("speedup-attribution")
 mkpath(figdir); mkpath(tabdir)
 
 ## Parse empirical streaming bandwidth (correcting ms/GB vs TB formatting if needed)

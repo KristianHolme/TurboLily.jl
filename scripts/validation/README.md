@@ -36,10 +36,9 @@ julia --project=scripts/validation scripts/validation/analyze.jl
 ```
 
 `run_all.sh` runs TurboLily once per backend (`generic`, `tiled`). Each run writes
-`CASE_CODE[_BACKEND]_sSCALE.jld2` into `$TURBOLILY_VALIDATION_DIR` (default
-`scripts/validation/runs`), with the time series, step count, wall time, GPU, commit
-(`-dirty` if `src/` had uncommitted changes) and package versions. `analyze.jl` reads every
-file there and writes `summary.md` and `plots/CASE_sSCALE.png`.
+`CASE_CODE[_BACKEND]_sSCALE.jld2` plus `metadata.toml` and `Manifest.toml` into
+`$TURBOLILY_VALIDATION_DIR` (default `scripts/validation/runs`). `analyze.jl` reads
+every file there and writes `summary.md` and `plots/validation/CASE_sSCALE.png`.
 
 Run times at scale 1 on an A10, approximately: cylinder 2–5 min per code, TGV 1–5 min,
 sphere100 5–15 min, sphere300 10–40 min, sphere3700 30–120 min; WaterLily and BiotSavartBCs
@@ -48,8 +47,8 @@ take about 3× TurboLily. The whole set takes several hours on one GPU.
 ## Running multi-seed ensembles and symmetric TGV
 
 Extended ensemble runs (`run_ens.jl`), the symmetric 1/8-subdomain TGV Re = 1600 benchmark
-(`run_tgv_sym.jl`), and summary/figure generation (`analyze_val.jl`, reading `data/validation/TGV_Re1600.dat`
-and writing CSV tables under `data/validation/`):
+(`run_tgv_sym.jl`), and summary/figure generation (`analyze_val.jl`, reading `data/validation/TGV_Re1600.dat`,
+writing CSV tables under `data/validation/`, and figures under `plots/figures/v1/`):
 
 ```sh
 bash scripts/validation/run_ensembles.sh 0

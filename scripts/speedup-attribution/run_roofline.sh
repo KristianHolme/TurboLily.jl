@@ -9,6 +9,7 @@ cd "$(dirname "$0")"
 GPU="${1:-0}"
 OUTDIR="${2:-data/roofline}"
 CKPTDIR="${3:-data/ckpt}"
+NCU_CLOCK_CONTROL="${NCU_CLOCK_CONTROL:-base}"
 mkdir -p "$OUTDIR"
 export CUDA_VISIBLE_DEVICES="$GPU"
 
@@ -29,9 +30,9 @@ for spec in \
     "biot_ref_auto:biot:ref:auto"
 do
     IFS=: read -r tag case impl bk <<< "$spec"
-    "$NCU" --profile-from-start off --clock-control none --graph-profiling node \
+    "$NCU" --profile-from-start off --clock-control "$NCU_CLOCK_CONTROL" --graph-profiling node \
         $SECS --metrics "$METRICS" -f -o "$OUTDIR/ncu_${tag}" \
-        julia --project=. prof_roofline.jl "$case" "$impl" "$bk" "$CKPTDIR" \
+        julia --project=. prof_roofline.jl "$case" "$impl" "$bk" "$CKPTDIR" "$OUTDIR" \
         > "$OUTDIR/ncu_${tag}.log" 2>&1
     "$NCU" --import "$OUTDIR/ncu_${tag}.ncu-rep" --csv --page raw \
         > "$OUTDIR/ncu_${tag}_raw.csv" 2>&1

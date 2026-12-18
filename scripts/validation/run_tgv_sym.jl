@@ -3,6 +3,7 @@
 #
 #     CUDA_VISIBLE_DEVICES=0 julia --project=scripts/validation scripts/validation/run_tgv_sym.jl N CODE [SEED] [OUTDIR]
 using TurboLily, WaterLily, CUDA, JLD2, Random, Printf, Dates
+include(joinpath(@__DIR__, "..", "common.jl"))
 
 N = parse(Int, ARGS[1])
 code = ARGS[2]  # "wl" or "tl"
@@ -87,12 +88,19 @@ for t in sample:sample:tend
 end
 CUDA.synchronize(); wall = time() - t0
 
-commit = try readchomp(`git -C $(@__DIR__) rev-parse --short HEAD`) catch; "unknown" end
+prov = save_provenance(
+    outdir;
+    prefix = tag,
+    env_dir = @__DIR__,
+    extra = Dict("script" => "scripts/validation/run_tgv_sym.jl", "N" => N, "code" => code, "backend" => backend, "seed" => seed),
+)
+tl = prov["turbolily"]
+commit = tl["commit"] * (tl["dirty"] ? "-dirty" : "")
 jldsave(
     outpath; case = "tgv_sym", code, backend, N, scale = N ÷ 64, seed, eps = eps_val,
     t = ts, vals = reduce(hcat, vals), steps = nsteps, wall, kind = :tgv_sym,
     D = N, window = (0.0, tend), dims = size(sim.flow.p),
-    gpu = CUDA.name(CUDA.device()), commit, date = string(now()),
+    gpu = CUDA.name(CUDA.device()), commit, date = string(now()), provenance = prov,
     versions = Dict(
         "TurboLily" => string(pkgversion(TurboLily)), "WaterLily" => string(pkgversion(WaterLily)),
         "CUDA" => string(pkgversion(CUDA))

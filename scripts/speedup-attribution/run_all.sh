@@ -8,9 +8,9 @@ cd "$(dirname "$0")"
 mkdir -p data/logs
 ENV=.
 
-PLAIN="ref:native ref:ph turbo:native turbo:ph turbo:nographs turbo:noreg"
+PLAIN="ref:native ref:ph turbo:native turbo:ph turbo:noreg"
 [ "${INCLUDE_NOTILED:-0}" = "1" ] && PLAIN="$PLAIN turbo:notiled"
-BIOT="$PLAIN turbo:fullfmm turbo:fullvort"
+BIOT="$PLAIN"
 MOVING="ref:native ref:ph turbo:native turbo:ph"
 [ "${INCLUDE_NOTILED:-0}" = "1" ] && MOVING="$MOVING turbo:notiled"
 

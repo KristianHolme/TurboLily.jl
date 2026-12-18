@@ -2,6 +2,7 @@
 #
 #   julia --project=scripts/analysis scripts/validation/analyze_val.jl [RUNDIR] [FIGDIR] [TABDIR]
 using JLD2, DataFrames, CairoMakie, Statistics, Printf
+include(joinpath(@__DIR__, "..", "common.jl"))
 
 function writecsv_df(path, df::DataFrame)
     open(path, "w") do io
@@ -18,8 +19,8 @@ function writecsv_df(path, df::DataFrame)
 end
 
 rundir = length(ARGS) >= 1 ? ARGS[1] : get(ENV, "TURBOLILY_VALIDATION_DIR", joinpath(@__DIR__, "runs"))
-figdir = length(ARGS) >= 2 ? ARGS[2] : joinpath(@__DIR__, "figures")
-tabdir = length(ARGS) >= 3 ? ARGS[3] : joinpath(@__DIR__, "..", "..", "data", "validation")
+figdir = length(ARGS) >= 2 ? ARGS[2] : default_figdir(joinpath("figures", "v1"))
+tabdir = length(ARGS) >= 3 ? ARGS[3] : default_datadir("validation")
 mkpath(figdir); mkpath(tabdir)
 
 function load_dairay_tgv(path)

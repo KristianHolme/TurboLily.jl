@@ -1,6 +1,16 @@
 Manifest*.toml
+!data/**/Manifest.toml
+!scripts/**/Manifest.toml
 dev/
 _research/
+plots/
+data/**/*.jld2
+data/**/*.nsys-rep
+data/**/*.ncu-rep
+data/**/*.sqlite
+scripts/**/runs/
+scripts/**/data/
+scripts/**/figures/
 papers/*
 !papers/speedup-attribution.typ
 !papers/speedup-attribution.pdf

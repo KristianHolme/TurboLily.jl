@@ -6,6 +6,7 @@
 # CODE: tl, wl, tlbiot, bsbc
 # SEED: 0 = unperturbed; >0 = MersenneTwister(SEED) +-1e-6 perturbation on interior velocity cells
 using TurboLily, WaterLily, BiotSavartBCs, CUDA, JLD2, Dates, Random, Printf
+include(joinpath(@__DIR__, "..", "common.jl"))
 include(joinpath(@__DIR__, "cases.jl"))
 
 case, code = ARGS[1], ARGS[2]
@@ -69,12 +70,19 @@ end
 CUDA.synchronize(); wall = time() - t0
 
 ## save
-commit = try readchomp(`git -C $(@__DIR__) rev-parse --short HEAD`) catch; "unknown" end
+prov = save_provenance(
+    outdir;
+    prefix = tag,
+    env_dir = @__DIR__,
+    extra = Dict("script" => "scripts/validation/run_ens.jl", "case" => case, "code" => code, "backend" => backend, "scale" => scale, "seed" => seed),
+)
+tl = prov["turbolily"]
+commit = tl["commit"] * (tl["dirty"] ? "-dirty" : "")
 jldsave(
     outpath; case, code, backend, scale, seed, eps = eps_val,
     t = ts, vals = reduce(hcat, vals), steps = nsteps, wall, kind = cs.kind,
     D = cs.D, window = cs.window, dims = size(sim.flow.p),
-    gpu = CUDA.name(CUDA.device()), commit, date = string(now()),
+    gpu = CUDA.name(CUDA.device()), commit, date = string(now()), provenance = prov,
     versions = Dict(
         "TurboLily" => string(pkgversion(TurboLily)), "WaterLily" => string(pkgversion(WaterLily)),
         "BiotSavartBCs" => string(pkgversion(BiotSavartBCs)), "CUDA" => string(pkgversion(CUDA))

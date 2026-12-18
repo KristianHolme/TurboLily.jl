@@ -4,6 +4,7 @@
 #
 #   julia --project=scripts/analysis scripts/speedup-attribution/analysis.jl <a10|gh200> [RUNDIR] [FIGDIR] [TABDIR]
 using JLD2, DataFrames, Statistics, Printf, CairoMakie
+include(joinpath(@__DIR__, "..", "common.jl"))
 ##
 # utilities
 mode = length(ARGS) >= 1 ? ARGS[1] : "a10"
@@ -11,21 +12,25 @@ prefix = mode == "a10" ? "" : "$(mode)_"
 gpu_label = mode == "a10" ? "NVIDIA A10" : "NVIDIA GH200 96GB"
 default_rundir = let r = joinpath(@__DIR__, "data", "runs_$(mode)"); isdir(r) ? r : joinpath(@__DIR__, "data", "runs") end
 rundir = length(ARGS) >= 2 ? ARGS[2] : default_rundir
-figdir = length(ARGS) >= 3 ? ARGS[3] : joinpath(@__DIR__, "figures")
-tabdir = length(ARGS) >= 4 ? ARGS[4] : joinpath(@__DIR__, "..", "..", "data", "speedup-attribution")
+figdir = length(ARGS) >= 3 ? ARGS[3] : default_figdir(joinpath("figures", "v1"))
+tabdir = length(ARGS) >= 4 ? ARGS[4] : default_datadir("speedup-attribution")
 mkpath(figdir); mkpath(tabdir)
+
+wall(r) = haskey(r, "wall_med") ? r["wall_med"] : minimum(r["wall"])
 
 function load_runs(dir)
     runs = Dict{NTuple{4, Any}, Dict{String, Any}}()
     for f in readdir(dir; join = true)
-        (endswith(f, ".jld2") && !startswith(basename(f), "momentum_split")) || continue
+        b = basename(f)
+        (endswith(b, ".jld2") && !startswith(b, "momentum_split") && !endswith(b, "attribution.jld2")) || continue
         d = load(f)
+        haskey(d, "phases") || continue
         # CUPTI tracing inflates kernel durations slightly. Where the profiled device time
         # exceeds the unprofiled wall time, scale the phases down to it (host gap = 0).
         ph = d["phases"]
         if ph !== nothing
             total = sum(ph.dev_ms)
-            d["devscale"] = min(1.0, minimum(d["wall"]) / total)
+            d["devscale"] = min(1.0, wall(d) / total)
             ph.dev_ms .*= d["devscale"]
         end
         runs[(d["case"], d["n"], d["impl"], d["variant"])] = d
@@ -33,7 +38,6 @@ function load_runs(dir)
     return runs
 end
 
-wall(r) = minimum(r["wall"])
 dev(r, ps...) = sum((row.dev_ms for row in eachrow(r["phases"]) if row.phase in ps); init = 0.0)
 devall(r) = sum(r["phases"].dev_ms)
 idle(r) = wall(r) - devall(r)
@@ -172,6 +176,7 @@ function plot_breakdown!(ax, runs, keys_; labels)
             end
         end
     end
+    isempty(xs) && return ax
     barplot!(ax, ys, xs; stack = grp, color = group_colors[grp], direction = :x, gap = 0.15)
     ax.yticks = ([3k - j + 1 for k in eachindex(keys_) for j in 1:2], [l for l in labels for _ in 1:2] .* repeat([" · ref", " · Turbo"], length(keys_)))
     return ax
@@ -247,10 +252,11 @@ for (case, n) in zip(summary.case, summary.n), v in abl_vars
 end
 show(stdout, MIME"text/plain"(), abl); println()
 ##
-# Figure 1: phase breakdown at 256 and 512
+# Figure 1: phase breakdown at 256 and 512 (or available sizes)
 fig1 = Figure(size = (1000, 640), fontsize = 13)
-for (j, n) in enumerate(filter(≥(256), sizes))
-    ax = Axis(fig1[j, 1]; xlabel = j == 2 ? "time per step [ms]" : "", title = "$(grid_label(n)) ($(cells_label(n)) cells), $gpu_label", titlealign = :left)
+fig1_sizes = let s256 = filter(≥(256), sizes); isempty(s256) ? sizes : s256 end
+for (j, n) in enumerate(fig1_sizes)
+    ax = Axis(fig1[j, 1]; xlabel = j == length(fig1_sizes) ? "time per step [ms]" : "", title = "$(grid_label(n)) ($(cells_label(n)) cells), $gpu_label", titlealign = :left)
     ks = [(c, n) for c in ("sphere", "biot") if haskey(runs, (c, n, "ref", "ph"))]
     plot_breakdown!(ax, runs, ks; labels = [case_title(c) for (c, _) in ks])
 end
@@ -281,8 +287,8 @@ end
 Legend(fig2[:, 3], [PolyElement(color = group_colors[g]) for g in present], group_names[present]; framevisible = false)
 isinteractive() && display(fig2)
 ##
-# Figure 3: savings ledgers (waterfalls) at 256
-nmid = 256
+# Figure 3: savings ledgers (waterfalls) at 256 (or largest available)
+nmid = 256 in sizes ? 256 : maximum(sizes)
 fig3 = Figure(size = (1100, 820), fontsize = 13)
 for (i, case) in enumerate(("sphere", "biot"))
     haskey(ledgers, (case, nmid)) || continue
@@ -290,7 +296,7 @@ for (i, case) in enumerate(("sphere", "biot"))
     ax = Axis(fig3[i, 1]; xlabel = i == 2 ? "time saved per step [ms]" : "")
     waterfall!(ax, ledgers[(case, nmid)]; title = @sprintf("%s, %s: %.2f → %.2f ms/step (%.1f×)", case_title(case), grid_label(nmid), row.ref_ms, row.turbo_ms, row.speedup))
 end
-rowsize!(fig3.layout, 2, Relative(0.6))
+any(haskey(ledgers, (c, nmid)) for c in ("sphere", "biot")) && haskey(ledgers, ("biot", nmid)) && rowsize!(fig3.layout, 2, Relative(0.6))
 Legend(fig3[3, 1], [PolyElement(color = CATCOL[c]) for c in (:alg, :kern, :host)], [CATLABEL[c] for c in (:alg, :kern, :host)]; orientation = :horizontal, framevisible = false)
 isinteractive() && display(fig3)
 ##
@@ -298,6 +304,7 @@ isinteractive() && display(fig3)
 fig4 = Figure(size = (1000, 420), fontsize = 13)
 for (i, case) in enumerate(("sphere", "biot"))
     a = filter(r -> r.case == case, attr)
+    isempty(a) && continue
     ax = Axis(
         fig4[1, i]; title = case_title(case), titlealign = :left, xticks = (1:nrow(a), cells_label.(a.n)),
         xlabel = "grid cells", ylabel = i == 1 ? "share of time saved [%]" : "", limits = (nothing, (0, 100))
@@ -314,7 +321,9 @@ isinteractive() && display(fig4)
 # Figure 5: pass equivalents per phase group (device time / time of one scalar copy pass)
 fig5 = Figure(size = (1000, 420), fontsize = 13)
 for (i, case) in enumerate(("sphere", "biot"))
-    n = maximum(n for n in sizes if haskey(runs, (case, n, "ref", "ph")))
+    ns_c = [n for n in sizes if haskey(runs, (case, n, "ref", "ph"))]
+    isempty(ns_c) && continue
+    n = maximum(ns_c)
     R = runs[(case, n, "ref", "ph")]; T = runs[(case, n, "turbo", "ph")]
     gs = [g for g in eachindex(GROUPS) if max(breakdown(R)[g], breakdown(T)[g]) > 0.02 * devall(R) / length(GROUPS)]
     ax = Axis(
@@ -333,6 +342,7 @@ isinteractive() && display(fig5)
 fig6 = Figure(size = (1000, 400), fontsize = 13)
 for (i, case) in enumerate(("sphere", "biot"))
     a = filter(r -> r.case == case, attr)
+    isempty(a) && continue
     ax = Axis(
         fig6[1, i]; title = case_title(case), titlealign = :left, xscale = log10, xlabel = "grid cells",
         ylabel = i == 1 ? "speedup over reference" : "", xticks = (a.n .* (a.n .÷ 2) .^ 2, cells_label.(a.n))
@@ -466,6 +476,7 @@ writecsv(
 )
 # ledger: one row per item, columns per (case, size)
 lkeys = [(c, n) for c in ("sphere", "biot") for n in (256, 512) if haskey(ledgers, (c, n))]
+isempty(lkeys) && (lkeys = [(c, n) for c in ("sphere", "biot") for n in sizes if haskey(ledgers, (c, n))])
 items = unique(x[1] for k in lkeys for x in ledgers[k])
 writecsv(
     joinpath(tabdir, "$(prefix)ledger.csv"), ["item", "category", ["$(c)_$n" for (c, n) in lkeys]...],

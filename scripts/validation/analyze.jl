@@ -4,8 +4,10 @@
 #
 #     julia --project=scripts/validation scripts/validation/analyze.jl
 #
-# Reads and writes $TURBOLILY_VALIDATION_DIR (default scripts/validation/runs): plots/*.png and summary.md.
+# Reads $TURBOLILY_VALIDATION_DIR (default scripts/validation/runs) and writes
+# $TURBOLILY_PLOT_DIR (default plots/validation/*.png) plus summary.md.
 using JLD2, CairoMakie, Statistics, Printf
+include(joinpath(@__DIR__, "..", "common.jl"))
 include(joinpath(@__DIR__, "cases.jl"))   # PUBLISHED
 
 ## Utilities
@@ -157,7 +159,8 @@ write(joinpath(outdir, "summary.md"), summary)
 print(summary)
 
 ## Plots
-mkpath(joinpath(outdir, "plots"))
+plotdir = length(ARGS) >= 1 ? abspath(ARGS[1]) : get(ENV, "TURBOLILY_PLOT_DIR", default_figdir("validation"))
+mkpath(plotdir)
 set_theme!(theme_light(); fontsize=14)
 figs = Dict{String,Figure}()
 for key in sort(collect(keys(groups)))
@@ -173,6 +176,6 @@ end
 
 ## Save
 for (name, fig) in figs
-    save(joinpath(outdir, "plots", name * ".png"), fig)
+    save(joinpath(plotdir, name * ".png"), fig)
 end
-@info "plots in $(joinpath(outdir, "plots"))"
+@info "plots in $plotdir"

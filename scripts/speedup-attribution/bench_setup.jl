@@ -1,4 +1,5 @@
 # Case definitions shared by develop.jl and bench.jl.
+using StaticArrays
 include(joinpath(@__DIR__, "phases.jl"))
 
 function make_sim(case, n, impl)

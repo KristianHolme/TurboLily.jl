@@ -5,7 +5,7 @@
 include(joinpath(@__DIR__, "..", "common.jl"))
 include(joinpath(@__DIR__, "bench_setup.jl"))
 using JLD2, DataFrames, Statistics
-using WaterLily: boundaries!, inside_u, ϕu, ϕ, CI, size_u, δ
+using WaterLily: boundaries!, inside_u, ϕu, ϕ, CI, size_u, δ, BDIM!
 
 "Median over `reps` of the device time of `f()` in ms after `>= warmup_s` warmup."
 function devtime(f; warmup_s = 2.0, reps = 20)

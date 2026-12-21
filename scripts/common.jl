@@ -112,7 +112,7 @@ function _atomic_write_text(path::AbstractString, content::AbstractString)
     open(tmp, "w") do io
         write(io, content)
     end
-    mv(tmp, path; force = true)
+    Base.mv(tmp, path; force = true)
     return path
 end
 

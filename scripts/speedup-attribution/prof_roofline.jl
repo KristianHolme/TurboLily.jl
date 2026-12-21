@@ -20,8 +20,8 @@ reset! = () -> load_state!(sim, ck)
 # Warmup >= 20 steps and >= 2.0 s, then measure median step time across 3 repeats
 n0 = length(viters(sim.pois))
 res = timed_steps(step!, reset!; warmup_steps = 20, warmup_s = 2.0, nreps = 3, nsteps = 15)
-mv = mean(viters(sim.pois)[(n0 + 1):end])
-@printf "ROOFLINE_REF tag=%s_%s_%s ms_step=%.4f min_ms=%.4f std_ms=%.4f mean_vcyc=%.3f cells=%d\n" case impl backend res.median_ms res.min_ms res.std_ms mv (n * (n ÷ 2)^2)
+mean_v = mean(viters(sim.pois)[(n0 + 1):end])
+@printf "ROOFLINE_REF tag=%s_%s_%s ms_step=%.4f min_ms=%.4f std_ms=%.4f mean_vcyc=%.3f cells=%d\n" case impl backend res.median_ms res.min_ms res.std_ms mean_v (n * (n ÷ 2)^2)
 flush(stdout)
 
 save_provenance(
